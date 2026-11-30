@@ -182,6 +182,12 @@ async function request(path, options = {}) {
     clearTimeout(timer);
   }
 
+  // NEW (review): the session expired (or there is none) -> go to the access screen.
+  if (res.status === 401) {
+    window.location.href = "/login.html";
+    throw httpError("Tu sesión ha caducado. Vuelve a introducir la clave.", 401);
+  }
+
   if (!res.ok) {
     let detail = null;
     try {
@@ -240,6 +246,11 @@ const api = {
   // Borra el CV, la oferta y el perfil del usuario.
   async deleteProfile() {
     return request("/profile", { method: "DELETE" });
+  },
+
+  // NEW (review): cierra la sesión (el servidor borra la cookie).
+  async logout() {
+    return request("/auth/logout", { method: "POST" });
   },
 };
 
@@ -694,6 +705,16 @@ async function onDelete() {
   }
 }
 
+async function onLogout() {
+  if (busy) return;
+  try {
+    await api.logout();
+  } catch {
+    // aunque falle, se va a la pantalla de acceso; el servidor decide si la cookie sigue valiendo
+  }
+  window.location.href = "/login.html";
+}
+
 // ---------------------------------------------------------------------------
 // Arranque
 // ---------------------------------------------------------------------------
@@ -711,6 +732,7 @@ function init() {
   $("cancel-review-btn").addEventListener("click", onCancelReview);
   $("another-btn").addEventListener("click", onAnotherOffer);
   $("delete-btn").addEventListener("click", onDelete);
+  $("logout-btn").addEventListener("click", onLogout);
   updateUploadButton();
   updateOfferButton();
   showStep(1);

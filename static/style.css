@@ -120,7 +120,7 @@ h3 { margin: 20px 0 8px; font-size: 1.05rem; }
 
 /* Formularios */
 .field-label { display: block; font-weight: 600; margin: 0 0 6px; }
-input[type="text"], textarea, input[type="file"] {
+input[type="text"], input[type="password"], textarea, input[type="file"] {
   width: 100%;
   padding: 10px;
   border: 1px solid var(--border);
@@ -258,3 +258,11 @@ input:focus-visible, textarea:focus-visible, button:focus-visible {
   .entry { flex-direction: column; }
   section { padding: 16px; }
 }
+
+.login-card {
+  max-width: 420px;
+  margin: 48px auto;
+  padding: 24px 16px;
+}
+.login-card h2 { margin: 0 0 4px; font-size: 1.3rem; }
+.login-card .lead { color: var(--muted); margin: 0 0 16px; }
