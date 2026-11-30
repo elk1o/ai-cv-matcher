@@ -6,22 +6,24 @@ CV Matcher is a web application that compares a job offer with your CV. You uplo
 
 The backend is built with FastAPI, LangChain, and LangGraph, with Gemini as the model. The frontend is a dependency-free single page served by the same FastAPI app, so the whole project is a single deployment.
 
-This project is in active development. The current version reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs the first part of a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel. The human review step and the matching itself are not implemented yet; see [Project status](#project-status) for what works today and what comes next.
+This project is in active development. The whole application is protected by an access key. The current version reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). The endpoint that resumes the graph and the matching itself are not implemented yet; see [Project status](#project-status) for what works today and what comes next.
 
 ## What is included
 
 - A FastAPI application that serves a health check and the static frontend from a single URL.
+- **Access control**: the whole application, frontend and API, requires a shared access key kept in an environment variable. The user types it in a login page and the server sets a signed session cookie. The application does not start without that variable. See [Access control](#access-control).
 - Pydantic schemas for the API contract in `app/schemas.py`, with input validation (length limits, score range, allowed statuses).
 - **Step 1, CV upload** (`POST /cv`): the file type is detected from its content, the text is extracted locally from PDF (PyMuPDF) or DOCX (python-docx, including tables) and stored in memory. **No LLM is called in this step.**
 - **Step 2, offer upload** (`POST /offer`): the pasted text is validated, stripped, and stored in memory. **No LLM is called in this step either.**
-- **Step 3, analysis** (`POST /match`): a LangGraph graph runs two LLM extractions in parallel (the profile from the CV, the requirements from the offer) and returns the profile so the user can review it.
+- **Step 3, analysis** (`POST /match`): a LangGraph graph runs two LLM extractions in parallel (the profile from the CV, the requirements from the offer), then **pauses at a human review node** (`interrupt()` with a checkpointer) and returns the profile and a `thread_id` so the user can review it.
 - **Data deletion** (`DELETE /profile`): removes the stored profile and the raw CV and offer texts.
 - Two extraction prompts in `app/prompts.py`, structured in five sections (role, context, exact task, constraints with guardrails, output format).
-- A pytest suite in `tests/` (CV files, extraction nodes, graph wiring, endpoints, errors, prompts, and schemas) and a GitHub Actions workflow that runs it on every push and pull request. The tests never call the LLM.
+- A pytest suite in `tests/` (CV files, extraction nodes, graph wiring and the human-review pause, endpoints, access control, errors, prompts, and schemas) and a GitHub Actions workflow that runs it on every push and pull request. The tests never call the LLM.
 - A three-step frontend written in plain HTML, CSS, and JavaScript, connected to the backend:
   1. Upload a PDF or DOCX CV (the interface shows how many characters were loaded).
   2. Paste the text of a job offer, or use an example offer (also shows the number of characters loaded).
   3. Start the analysis, review and edit the extracted profile, and read the result. Buttons are disabled as soon as they are pressed, and a loading indicator is shown while the model works.
+- A login page (`static/login.html`) and a "Cerrar sesión" button. Any `401` from the API sends the user back to the login page.
 - A defined API contract between the frontend and the backend, described below.
 
 ### How the three steps fit together
@@ -32,8 +34,11 @@ Step 2  POST /offer   validate text, store it                             (no LL
 Step 3  POST /match   LangGraph graph
                       ├── extract_profile  (CV text   -> Profile)   ┐ in parallel,
                       └── extract_offer    (offer text -> requirements) ┘ two LLM calls
+                              │ (both finished: join)
+                              ▼
+                      review_human   <- interrupt(): the graph PAUSES here
                       -> returns {thread_id, profile} for manual review
-        planned:      review_human (interrupt) -> evaluate -> verify_evidence -> compute_score
+        planned:      POST /match/{thread_id}/resume -> evaluate -> verify_evidence -> compute_score
 ```
 
 Only the CV profile is reviewed by the user; the requirements extracted from the offer are accepted as the model returned them.
@@ -61,8 +66,8 @@ The graph lives in `app/graph/`:
 | File | Content |
 |---|---|
 | `state.py` | `MatchState`, the shared state. `log` uses a reducer so parallel nodes can both write to it. |
-| `nodes.py` | The nodes, the draft schemas sent to the model, the cleaning functions, and the LLM call. |
-| `builder.py` | Builds the graph, runs it, and returns the response. |
+| `nodes.py` | The nodes (`extract_profile`, `extract_offer`, `review_human`), the draft schemas sent to the model, the cleaning functions, and the LLM call. |
+| `builder.py` | Compiles the graph once, with an in-memory checkpointer, and starts a run for each analysis. |
 | `errors.py` | Domain exceptions and their user-facing messages (in Spanish). |
 
 How the extraction nodes work:
@@ -81,18 +86,58 @@ Errors raised inside a node propagate unchanged out of the graph, and the router
 | `ModelUnavailableError` | Gemini is overloaded or returned a server error | 503 |
 | `ExtractionError` | The model failed, returned an invalid result, or the offer has no requirements | 502 |
 
+#### Human review (interrupt)
+
+The graph does not finish after the extraction: it stops at `review_human` so the user can correct the profile before anything is evaluated.
+
+- **`interrupt()` and a checkpointer.** `review_human` calls `interrupt()`, which stops the graph and saves its state in a `MemorySaver` checkpointer. The first call returns the state reached so far, and `POST /match` answers with the extracted profile and the `thread_id` of that run.
+- **The graph is compiled once**, at import time, not on every request. The checkpointer lives inside the compiled graph; if each request compiled its own, a later request could never find the paused run.
+- **One `thread_id` per analysis** (`uuid4`). It identifies the paused run, so two users analysing at the same time do not interfere.
+- **`review_human` does nothing else.** When the graph resumes, the node runs again from its first line, so it contains no LLM call that would be repeated. The profile sent back by the user is validated as a `Profile` before replacing the one the model produced.
+- **The extraction is not repeated on resume**: only the interrupted node runs again.
+- **Both extraction branches must finish first.** `review_human` is joined to both (`add_edge(["extract_profile", "extract_offer"], "review_human")`); two separate edges would run it twice.
+
+Resuming the graph (`Command(resume=...)` from an endpoint) is not implemented yet: the tests resume it directly. See [Project status](#project-status).
+
 The extraction prompts ask for the output in Spanish: if the CV or the offer is written in another language, the profile and the requirements are translated, except proper names, technologies, and tools.
 
 ## Design decisions
 
 - **The score is not computed by the LLM.** The plan is for the model to judge each requirement against the profile, citing the exact profile entry, and for the percentage to be calculated in code (OK = 1, Partial = 0.5, KO = 0), so it is reproducible and explainable.
+- **The application is closed by default.** It will not start without `ACCESS_KEY`, and without it every route except `/health` answers `503`. A deployment that forgot the variable fails visibly instead of publishing an open application that spends the Gemini quota.
 - **Steps 1 and 2 do not use AI.** Uploading only validates and extracts text; all LLM work happens in step 3, inside one graph, so quota is only spent when the user starts the analysis.
-- **The user reviews the extracted profile.** Extraction errors would silently contaminate the match, so the graph is designed to pause and let the user edit the profile before evaluating. The offer is not reviewed.
+- **The user reviews the extracted profile.** Extraction errors would silently contaminate the match, so the graph pauses (`interrupt()`) and lets the user edit the profile before evaluating. The offer is not reviewed.
 - **Untrusted input is treated as untrusted.** Job offers and CV text can carry prompt injection. The text is sent between `<text>` tags, the system prompt tells the model to treat it as data and to ignore instructions inside it, and the frontend renders every backend value with `textContent`, never `innerHTML`.
-- **Privacy by design.** A CV is personal data: the original file is never stored, the raw CV and offer texts live only in memory and are removed by `DELETE /profile`, error messages never include the CV text, and the frontend exposes a "Delete my data" action. The prompt also tells the model to leave out contact data (name, email, phone, address). Note that the CV text is sent to Google Gemini for step 3, and the interface says so.
+- **Privacy by design.** A CV is personal data: the original file is never stored, the raw CV and offer texts live only in memory and are removed by `DELETE /profile`, error messages never include the CV text, and the frontend exposes a "Delete my data" action. The prompt also tells the model to leave out contact data (name, email, phone, address). Note that the CV text is sent to Google Gemini for step 3, and the interface says so. Known limitation: the checkpointer keeps the CV and offer texts of every paused analysis in memory until the server restarts, and `DELETE /profile` does not remove those paused runs yet.
 - **Limits are enforced in code, not trusted to the LLM.** Oversized fields are truncated instead of rejected, because a 201-character title does not justify an error.
 - **Quota and overload errors are not the user's fault.** When the shared Gemini quota is exhausted or the model is overloaded, the API answers `503`, not `429`, with a generic message; the provider's details are never sent to the client.
 - **Services do not import FastAPI.** They raise domain exceptions; the routers translate them into HTTP responses.
+
+## Access control
+
+The application is meant for a small group, so it uses one shared access key instead of user accounts.
+
+How it works:
+
+1. The key is read from the `ACCESS_KEY` environment variable. The user types it in `static/login.html`.
+2. `POST /auth/login` compares it in constant time. If it matches, the server sets a **cookie** (`HttpOnly`, `SameSite=Strict`, `Secure` when the request came through https) that lasts 8 hours. The cookie is created and checked by the backend; JavaScript cannot read it.
+3. The cookie never contains the key. It holds an expiry time and an HMAC signature made with `SESSION_SECRET`, a separate secret, so a stolen cookie gives no material to guess the key offline.
+4. A middleware in `app/auth.py` lets a request through only if its cookie is valid. Without a session, a browser asking for a page is redirected to `/login.html` and API calls get `401`. Only `/health` and what the login page needs (`login.html`, `login.js`, `style.css`) are public. Protected responses are sent with `Cache-Control: no-store`, so the browser does not show them again after logout.
+5. `POST /auth/logout` deletes the cookie.
+
+Protection against guessing the key:
+
+- A wrong key waits one second before answering.
+- After **5 failed attempts in 15 minutes**, the client is blocked and gets `429` with a `Retry-After` header. While blocked, even the right key is refused. A successful login resets the counter.
+- Clients are told apart by address. Behind Render's proxy the last entry of `X-Forwarded-For` is used, because the entries before it can be written by the client. This assumes the proxy appends the real address at the end; check it after deploying (if every user were counted as the same client, five failures from one person would block everybody).
+
+Limitations:
+
+- The key is shared, and all users work on the same single anonymous user's data. Per-user isolation is planned.
+- Sessions are stateless: logging out removes the cookie from that browser, but a stolen cookie stays valid until it expires (8 hours) or until `SESSION_SECRET` changes.
+- If `SESSION_SECRET` is not set, a random one is generated at every start, so all sessions end when the server restarts.
+- The attempt counter is in memory and per process: it resets on restart.
+- Use a long, random key. The limit on attempts makes guessing slow, not impossible.
 
 ## Technology
 
@@ -107,15 +152,18 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │       └── tests.yml          # runs pytest on every push and pull request
 ├── app/
 │   ├── __init__.py
-│   ├── main.py                # app creation, routers, static files mounted last
+│   ├── main.py                # app creation, access middleware, routers, static files mounted last
+│   ├── auth.py                # access key, signed session cookie, middleware
+│   ├── login_limiter.py       # limit of failed login attempts per client
 │   ├── schemas.py             # Pydantic models for the API contract
 │   ├── prompts.py             # system prompts for the CV and offer extraction
 │   ├── graph/
 │   │   ├── state.py           # MatchState (shared state of the graph)
 │   │   ├── nodes.py           # extraction nodes, cleaning functions, LLM call
-│   │   ├── builder.py         # builds and runs the graph
+│   │   ├── builder.py         # compiles the graph once (checkpointer) and starts a run
 │   │   └── errors.py          # domain exceptions and user messages
 │   ├── routers/
+│   │   ├── auth.py            # POST /auth/login and POST /auth/logout
 │   │   ├── cv.py              # POST /cv
 │   │   ├── offer.py           # POST /offer
 │   │   ├── match.py           # POST /match
@@ -126,13 +174,17 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │       └── profile_store.py   # in-memory store of the profile
 ├── static/
 │   ├── index.html
+│   ├── login.html             # access key screen
+│   ├── login.js
 │   ├── style.css
 │   └── app.js
 ├── tests/
+│   ├── conftest.py            # sets ACCESS_KEY for the tests and gives every client a session
+│   ├── test_auth.py           # access key, session cookie, login limit, startup without key
 │   ├── test_cv.py             # file detection, text extraction, /cv and /profile
 │   ├── test_offer.py          # /offer
 │   ├── test_nodes.py          # extraction nodes, cleaning, LLM error handling
-│   ├── test_graph.py          # graph wiring
+│   ├── test_graph.py          # graph wiring, pause at review_human, resume
 │   ├── test_match.py          # POST /match and its HTTP error codes
 │   ├── test_errors.py         # domain exceptions
 │   ├── test_prompts.py        # sanity checks of the system prompts
@@ -155,14 +207,21 @@ python -m pip install -r requirements.txt
 
 On Windows PowerShell, activate the environment with `.venv\Scripts\Activate.ps1`.
 
-The analysis step calls Gemini, so the backend needs two environment variables. Put them in a `.env` file at the repository root (it is loaded at startup and ignored by git) or export them in your shell:
+The backend needs these environment variables. Put them in a `.env` file at the repository root (it is loaded at startup and ignored by git) or export them in your shell:
 
 ```text
+ACCESS_KEY=<long random key the users type to enter>
+SESSION_SECRET=<another long random value, different from ACCESS_KEY>   # optional
 GEMINI_MODEL=<name of the Gemini model to use>
 GOOGLE_API_KEY=<your Google AI API key>
 ```
 
-If `GEMINI_MODEL` is missing, `POST /match` fails when it reaches the LLM. Steps 1 and 2 do not need either variable, and neither do the tests. Do not commit `.env` or any credentials.
+- `ACCESS_KEY` is **required**: the application refuses to start without it.
+- `SESSION_SECRET` is optional. Without it a random one is used and all sessions end when the server restarts. Set it if you want sessions to survive restarts; change it to close every session.
+- `GEMINI_MODEL` and `GOOGLE_API_KEY` are used by the analysis step. If `GEMINI_MODEL` is missing, `POST /match` fails when it reaches the LLM. Steps 1 and 2 do not need them.
+- The tests need none of these: `tests/conftest.py` sets its own values.
+
+To generate a random value: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Do not commit `.env` or any credentials.
 
 ## Running the application
 
@@ -174,13 +233,13 @@ uvicorn app.main:app --reload
 
 Then open:
 
-- `http://127.0.0.1:8000/` for the three-step interface.
-- `http://127.0.0.1:8000/health` for the health check.
-- `http://127.0.0.1:8000/docs` for the interactive API documentation generated by FastAPI.
+- `http://127.0.0.1:8000/` for the three-step interface (it sends you to the login page until you enter the key).
+- `http://127.0.0.1:8000/health` for the health check (the only route that needs no key).
+- `http://127.0.0.1:8000/docs` for the interactive API documentation generated by FastAPI (also behind the login).
 
 The static files are mounted last in `app/main.py` on purpose: a mount on `/` would otherwise capture every route registered after it.
 
-Until the second half of the graph is implemented, the frontend can start the analysis and show the extracted profile, but the review confirmation and the result (step 3 resume) do not have a backend endpoint yet.
+Until the second half of the graph is implemented, the frontend can start the analysis and show the extracted profile, but confirming the review and the result need the resume endpoint, which does not exist yet.
 
 ## Running tests
 
@@ -200,7 +259,9 @@ The tests are deterministic, need no network or API key, and consume no quota:
 
 - CV tests build PDF and DOCX files in memory.
 - Node tests replace `ChatGoogleGenerativeAI` with a fake model, so the real prompt template and the real error handling run. They cover the cleaning functions, the retries and timeout passed to the client, the translation of a rate limit (429) into `ModelQuotaError`, of a provider error into `ModelUnavailableError`, and of anything else into `ExtractionError`.
-- Graph tests replace the nodes with fakes to check the wiring, that both branches run with their own text, and that errors reach the router unchanged.
+- Graph tests replace the extraction nodes with fakes (and compile a fresh graph for each test) to check the wiring, that both branches run with their own text, that the graph pauses at `review_human` with a real `thread_id`, that resuming applies the profile edited by the user without calling the model again, that an invalid profile is rejected, that threads are independent, and that errors reach the router unchanged.
+- Access tests check what is blocked and what is public, the cookie flags, forged and expired cookies, the secret rotation, the limit of failed attempts, that the application answers `503` without `ACCESS_KEY`, and (in a separate process) that it refuses to start without it.
+- `tests/conftest.py` sets `ACCESS_KEY` and `SESSION_SECRET` before the app is imported and gives every test client a valid session, so the other tests do not need to log in; the access tests remove it.
 - Router tests replace the graph and check the preconditions (`409` when a step is missing) and every error code.
 - Prompt tests catch stray curly braces (which LangChain would read as template variables) and leftover tags that contradict the human message.
 - Step 1 and step 2 tests check that the LLM is never called.
@@ -211,13 +272,15 @@ The workflow in `.github/workflows/tests.yml` runs the same command on every pus
 
 ## API contract
 
-This is the contract defined by the schemas in `app/schemas.py`.
+This is the contract defined by the schemas in `app/schemas.py`. Every endpoint except `/health`, `POST /auth/login`, and `POST /auth/logout` needs the session cookie obtained at login.
 
 | Action | Endpoint | Request | Response |
 |---|---|---|---|
+| Log in | `POST /auth/login` | `{"key": "..."}` | `204 No Content` and the session cookie |
+| Log out | `POST /auth/logout` | none | `204 No Content` |
 | Upload a CV | `POST /cv` | `multipart/form-data`, field `file` | `{"characters": 1234}` |
 | Upload an offer | `POST /offer` | `{"offer": "..."}` | `{"characters": 1234}` |
-| Start the analysis | `POST /match` | none (uses the stored CV and offer) | `{"thread_id": "...", "profile": {...}}` |
+| Start the analysis | `POST /match` | none (uses the stored CV and offer) | `{"thread_id": "...", "profile": {...}}`; the graph is paused waiting for the review |
 | Delete the user's data | `DELETE /profile` | none | `204 No Content` |
 | Resume the analysis (planned) | `POST /match/{thread_id}/resume` | `{"profile": {...}}` | `{"score": 72, "requirements": [...]}` |
 
@@ -229,6 +292,11 @@ Error responses (the `detail` message is in Spanish, since the user sees it):
 
 | Endpoint | Status | When |
 |---|---|---|
+| Any protected endpoint | `401` | No valid session (API calls; browsers asking for a page are redirected to `/login.html`) |
+| Any endpoint except `/health` | `503` | `ACCESS_KEY` is not configured on the server |
+| `POST /auth/login` | `401` | Wrong key |
+| `POST /auth/login` | `422` | The key is missing, empty, or longer than 200 characters |
+| `POST /auth/login` | `429` | Too many failed attempts; `Retry-After` says how many seconds to wait |
 | `POST /cv` | `413` | The file is larger than 5 MB |
 | `POST /cv` | `415` | The file is not a valid PDF or DOCX (also `.doc`, corrupt, password-protected) |
 | `POST /cv` | `422` | The file has no extractable text, or the `file` field is missing |
@@ -245,7 +313,10 @@ The target platform is the Render free plan, deploying directly from GitHub:
 
 - Build command: `pip install -r requirements.txt`
 - Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-- Environment variables (Environment tab of the service): `GOOGLE_API_KEY` and `GEMINI_MODEL`.
+- Environment variables (Environment tab of the service): `ACCESS_KEY` (required: without it the deploy fails to start), `SESSION_SECRET` (optional, keeps sessions across restarts), `GOOGLE_API_KEY`, and `GEMINI_MODEL`.
+- The health check path is `/health`; it is public and does not call the model.
+
+After deploying, open the URL in a private window: it must ask for the key.
 
 Free web services sleep after a period of inactivity, so the first request can take around a minute. Free instance disks are ephemeral, so persistent data will need an external database.
 
@@ -259,14 +330,17 @@ Done:
 - Pydantic schemas for the API contract, with validation.
 - Step 1 and step 2: server-side validation, local text extraction, and in-memory storage, without any LLM call.
 - LangGraph graph with the two extraction nodes running in parallel, error handling for quota and overload, and `POST /match` returning the profile for review.
+- Human review: `review_human` with `interrupt()`, an in-memory checkpointer, the graph compiled once, and a real `thread_id` per analysis.
+- Access control: shared key in an environment variable, login page, signed session cookie, logout, `SESSION_SECRET` separated from the key, limit of failed attempts, and a startup check that refuses to run without the key.
 - Extraction prompts structured in five sections, with prompt-injection guardrails and Spanish output.
 - Frontend with the three steps, character counters, loading indicators, disabled buttons while a request is running, and the profile review screen.
-- pytest suite (130 tests) and a GitHub Actions workflow that runs it on every push and pull request.
+- pytest suite and a GitHub Actions workflow that runs it on every push and pull request.
 
 Next:
 
-1. Finish the graph: `review_human` with `interrupt()` and a checkpointer, `evaluate`, `verify_evidence` (with a retry loop), and `compute_score`, plus the `POST /match/{thread_id}/resume` endpoint and a real `thread_id`.
-2. Add persistence (an optional, consented "save my profile"), per-user data isolation, invitation codes, and a daily usage quota.
+1. The `POST /match/{thread_id}/resume` endpoint (resume the graph with `Command(resume=...)`, `404` for an unknown thread), then `evaluate`, `verify_evidence` (with a retry loop), and `compute_score`.
+2. Delete the paused runs of the checkpointer when the user deletes their data, and clean up abandoned ones.
+3. Add persistence (an optional, consented "save my profile"), per-user data isolation, per-user access, and a daily usage quota.
 
 ## Author
 
