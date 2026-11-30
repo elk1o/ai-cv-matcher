@@ -16,8 +16,6 @@ def match():
         raise HTTPException(status_code=409, detail="Primero sube tu CV y la oferta.")
     try:
         return build_graph(cv_text, offer_text)
-    except NotImplementedError:
-        raise HTTPException(status_code=501, detail="El análisis (paso 3) aún no está implementado.")
     except ModelQuotaError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except ModelUnavailableError as exc:
