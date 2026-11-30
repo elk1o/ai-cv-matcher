@@ -7,6 +7,7 @@ from app.graph.state import MatchState
 from app.schemas import Profile, Requirement
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.exceptions import ModelRateLimitError, ModelAPIError
+from langgraph.types import interrupt
 from app.graph.errors import ExtractionError, ModelQuotaError, QUOTA_MESSAGE, \
 ModelUnavailableError, MODEL_UNAVAILABLE_MESSAGE
 from pydantic import BaseModel
@@ -142,7 +143,13 @@ def review_human(state: MatchState) -> MatchState:
     Keep this node alone: when the graph resumes, the node runs again from its first line,
     so an LLM call inside it would be repeated.
     """
-    raise NotImplementedError
+    # NEW (review): interrupt() stops the graph here. The value we pass is what the caller
+    # sees under "__interrupt__"; the value passed in Command(resume=...) is what it returns.
+    edited = interrupt({"profile": state["profile"].model_dump()})
+    return {
+        "profile": Profile.model_validate(edited),  # NEW (review): validate what the user sent
+        "log": ["Perfil revisado por el usuario"],
+    }
 
 
 def evaluate(state: MatchState) -> MatchState:
