@@ -68,7 +68,7 @@ The graph lives in `app/graph/`:
 |---|---|
 | `state.py` | `MatchState`, the shared state. `log` uses a reducer so parallel nodes can both write to it. |
 | `nodes.py` | The nodes (`extract_profile`, `extract_offer`, `review_human`), the draft schemas sent to the model, the cleaning functions, and the LLM call. |
-| `builder.py` | Compiles the graph once, with an in-memory checkpointer, and starts a run for each analysis. |
+| `builder.py` | Compiles the graph once, with an in-memory checkpointer, starts a run for each analysis (`build_graph`) and resumes a paused one (`resume_graph`). |
 | `errors.py` | Domain exceptions and their user-facing messages (in Spanish). |
 
 How the extraction nodes work:
@@ -96,6 +96,8 @@ The graph does not finish after the extraction: it stops at `review_human` so th
 - **One `thread_id` per analysis** (`uuid4`). It identifies the paused run, so two users analysing at the same time do not interfere.
 - **`review_human` does nothing else.** When the graph resumes, the node runs again from its first line, so it contains no LLM call that would be repeated. The profile sent back by the user is validated as a `Profile` before replacing the one the model produced.
 - **The extraction is not repeated on resume**: only the interrupted node runs again.
+- **Resuming** (`POST /match/{thread_id}/resume`, `resume_graph` in `builder.py`). Before resuming, it checks with `get_state` that the thread exists and is paused at `review_human`; otherwise it raises `ThreadNotFoundError` (`404`). A second resume of the same thread (a double click) therefore gets `404` and does not run again. Threads never expire by time: they live in memory until the server restarts. The response is provisional (the confirmed profile) until the evaluation exists.
+- **The checkpointer registers our types.** `MemorySaver` uses a `JsonPlusSerializer` with `allowed_msgpack_modules` listing `app.schemas.Profile` and `app.schemas.Requirement`. Without it, langgraph warns when reading them from a checkpoint and will block them in a future version. Any new type stored in the state must be added to `_ALLOWED_MSGPACK_MODULES` in `builder.py`.
 - **Both extraction branches must finish first.** `review_human` is joined to both (`add_edge(["extract_profile", "extract_offer"], "review_human")`); two separate edges would run it twice.
 
 Resuming the graph (`Command(resume=...)` from an endpoint) is not implemented yet: the tests resume it directly. See [Project status](#project-status).
@@ -260,10 +262,10 @@ The tests are deterministic, need no network or API key, and consume no quota:
 
 - CV tests build PDF and DOCX files in memory.
 - Node tests replace `ChatGoogleGenerativeAI` with a fake model, so the real prompt template and the real error handling run. They cover the cleaning functions, the retries and timeout passed to the client, the translation of a rate limit (429) into `ModelQuotaError`, of a provider error into `ModelUnavailableError`, and of anything else into `ExtractionError`.
-- Graph tests replace the extraction nodes with fakes (and compile a fresh graph for each test) to check the wiring, that both branches run with their own text, that the graph pauses at `review_human` with a real `thread_id`, that resuming applies the profile edited by the user without calling the model again, that an invalid profile is rejected, that threads are independent, and that errors reach the router unchanged.
+- Graph tests replace the extraction nodes with fakes (and compile a fresh graph for each test) to check the wiring, that both branches run with their own text, that the graph pauses at `review_human` with a real `thread_id`, that resuming applies the profile edited by the user without calling the model again, that an unknown or already resumed thread raises `ThreadNotFoundError`, that an invalid profile is rejected, that threads are independent, that the checkpointer does not warn about unregistered types, and that errors reach the router unchanged.
 - Access tests check what is blocked and what is public, the cookie flags, forged and expired cookies, the secret rotation, the limit of failed attempts, that the application answers `503` without `ACCESS_KEY`, and (in a separate process) that it refuses to start without it.
 - `tests/conftest.py` sets `ACCESS_KEY` and `SESSION_SECRET` before the app is imported and gives every test client a valid session, so the other tests do not need to log in; the access tests remove it.
-- Router tests replace the graph and check the preconditions (`409` when a step is missing) and every error code.
+- Router tests replace the graph and check the preconditions (`409` when a step is missing) and every error code, including `POST /match/{thread_id}/resume` (`200`, `404`, `422`, `502`, `503`, `401` without a session). One test runs the real graph with fake extraction nodes: `POST /match`, then resume, then a second resume (`404`).
 - Prompt tests catch stray curly braces (which LangChain would read as template variables) and leftover tags that contradict the human message.
 - Step 1 and step 2 tests check that the LLM is never called.
 
