@@ -235,3 +235,4 @@ db/
 uvicorn.log
 
 .claude
+CLAUDE.md
