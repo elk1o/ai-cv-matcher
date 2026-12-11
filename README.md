@@ -4,9 +4,9 @@
 
 CV Matcher is a web application that compares a job offer with your CV. You upload your CV, paste a job offer, review the profile extracted from your CV, and get a compatibility percentage together with a checklist of the requirements you meet, partially meet, or miss, each backed by evidence from your own profile.
 
-The backend is built with FastAPI, LangChain, and LangGraph, with Gemini as the model. The frontend is a dependency-free single page served by the same FastAPI app, so the whole project is a single deployment.
+The backend is built with FastAPI, LangChain, and LangGraph, with Gemini as the model. The frontend is a dependency-free web app (plain HTML, CSS and JavaScript) served by the same FastAPI app, so the whole project is a single deployment.
 
-This project is in active development. The whole application is protected by an access key. The current version reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). After the review, the graph compares the profile with each requirement of the offer (`evaluate`), checks that every quoted evidence really appears in the profile (`verify_evidence`), and computes the score in code (`compute_score`); see [Project status](#project-status) for what works today and what comes next.
+The whole application is protected by an access key. The current version works end to end: it reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). After the review, the graph compares the profile with each requirement of the offer (`evaluate`, one LLM call), checks in code that every quoted evidence really appears in the profile (`verify_evidence`, with a bounded retry loop), and computes the score in code (`compute_score`). The interface then shows the score, each requirement next to the part of the CV that supports it, and a closing text chosen by score range. See [Project status](#project-status) for what works today and what comes next.
 
 ## What is included
 
@@ -16,17 +16,15 @@ This project is in active development. The whole application is protected by an 
 - **Step 1, CV upload** (`POST /cv`): the file type is detected from its content, the text is extracted locally from PDF (PyMuPDF) or DOCX (python-docx, including tables) and stored in memory. **No LLM is called in this step.**
 - **Step 2, offer upload** (`POST /offer`): the pasted text is validated, stripped, and stored in memory. **No LLM is called in this step either.**
 - **Step 3, analysis** (`POST /match`): a LangGraph graph runs two LLM extractions in parallel (the profile from the CV, the requirements from the offer), then **pauses at a human review node** (`interrupt()` with a checkpointer) and returns the profile and a `thread_id` so the user can review it.
+- **Step 3b, result** (`POST /match/{thread_id}/resume`): resumes the paused graph with the profile confirmed by the user, runs `evaluate` (the only node that reasons about the match), `verify_evidence` and `compute_score` (both in code), and returns `{score, requirements}`.
 - **Data deletion** (`DELETE /profile`): removes the stored profile and the raw CV and offer texts.
-- Two extraction prompts in `app/prompts.py`, structured in five sections (role, context, exact task, constraints with guardrails, output format).
-- A pytest suite in `tests/` (CV files, extraction nodes, graph wiring and the human-review pause, endpoints, access control, errors, prompts, and schemas) and a GitHub Actions workflow that runs it on every push and pull request. The tests never call the LLM.
-- A three-step frontend written in plain HTML, CSS, and JavaScript, connected to the backend:
-  1. Upload a PDF or DOCX CV (the interface shows how many characters were loaded).
-  2. Paste the text of a job offer, or use an example offer (also shows the number of characters loaded).
-  3. Start the analysis, review and edit the extracted profile, and read the result. Buttons are disabled as soon as they are pressed, and a loading indicator is shown while the model works.
-- A login page (`static/login.html`) and a "Cerrar sesión" button. Any `401` from the API sends the user back to the login page.
+- Three prompts in `app/prompts.py` (CV extraction, offer extraction and evaluation), structured in five sections (role, context, exact task, constraints with guardrails, output format).
+- A pytest suite in `tests/` (CV files, extraction and evaluation nodes, graph wiring, the human-review pause and the retry loop, endpoints, access control, errors, prompts, and schemas) and a GitHub Actions workflow that runs it on every push and pull request. The tests never call the LLM.
+- A four-step frontend written in plain HTML, CSS and JavaScript, connected to the backend (see [Frontend](#frontend)): upload the CV, paste the offer, analyse (review the extracted profile and read the result) and a closing "Conclusiones" step.
+- A welcome page with a short explanation, then the login page (`static/login.html`), and a "Cerrar sesión" button. Any `401` from the API sends the user back to the login page.
 - A defined API contract between the frontend and the backend, described below.
 
-### How the three steps fit together
+### How the steps fit together
 
 ```text
 Step 1  POST /cv      validate file, extract text locally, store it       (no LLM)
@@ -43,6 +41,7 @@ Step 3b POST /match/{thread_id}/resume  -> resumes with the confirmed profile
                       verify_evidence  <- code: the quote must appear in the profile (back to evaluate if not)
                       compute_score    <- code: OK = 1, Partial = 0.5, KO = 0 -> 0-100
                       -> returns {score, requirements}
+Step 4  front-end only: a closing text chosen by the score (no API call)
 ```
 
 Only the CV profile is reviewed by the user; the requirements extracted from the offer are accepted as the model returned them.
@@ -70,7 +69,7 @@ The graph lives in `app/graph/`:
 | File | Content |
 |---|---|
 | `state.py` | `MatchState`, the shared state. `log` uses a reducer so parallel nodes can both write to it. |
-| `nodes.py` | The nodes (`extract_profile`, `extract_offer`, `review_human`), the draft schemas sent to the model, the cleaning functions, and the LLM call. |
+| `nodes.py` | The nodes (`extract_profile`, `extract_offer`, `review_human`, `evaluate`, `verify_evidence`, `compute_score`), the draft schemas sent to the model, the cleaning functions, the retry routing and the LLM call. |
 | `builder.py` | Compiles the graph once, with an in-memory checkpointer, starts a run for each analysis (`build_graph`) and resumes a paused one (`resume_graph`). |
 | `errors.py` | Domain exceptions and their user-facing messages (in Spanish). |
 
@@ -111,9 +110,28 @@ The graph does not finish after the extraction: it stops at `review_human` so th
 
 The extraction prompts ask for the output in Spanish: if the CV or the offer is written in another language, the profile and the requirements are translated, except proper names, technologies, and tools.
 
+## Frontend
+
+Plain HTML, CSS and JavaScript in `static/`, with no build step and no dependencies. Every value that comes from the backend is written with `textContent`, never `innerHTML`.
+
+**Flow.** Without a session the browser lands on `login.html`, which has two phases: a welcome card (headline, a short explanation, the three steps of the analysis, the privacy note and an "Empezar" button) and then the access form. With a valid key, `index.html` shows the four steps:
+
+1. **Tu CV**: upload and consent.
+2. **Oferta**: paste the text, or use an example.
+3. **Análisis**: start the analysis, review and edit the extracted profile, confirm, and read the result. While the score is being computed, the edit, remove and add buttons of every section are disabled.
+4. **Conclusiones**: front-end only (no API call). A text chosen by the score range, with a count of met, partial and missing requirements and a list of next steps.
+
+**Profile review.** Each section is a list of entries with "Editar" and "Quitar". Skills are usually many, so they are shown as chips (name plus a small edit and remove button); the other sections stay as cards.
+
+**Result.** The score with a bar, then a summary with three bars (Cumple, Parcial, No cumple) whose width is proportional to the largest count (a bar with a count of 0 keeps the minimum width that fits its text). Below, each requirement is a card with two sides: the offer (quoted, neutral) and the CV (colored by status, with the quote from the profile or "Nada en tu perfil lo respalda."). The offer text is the requirement as the model extracted it, possibly translated or reworded, not a literal copy.
+
+**Conclusions.** `CONCLUSIONS` in `app.js` has one entry per range (0-25, 26-50, 51-75, 76-100) with a title, three short paragraphs and four next steps. The tone is always positive and the text is generic, not tied to any sector. To change a range or a text, edit that constant.
+
+**Look.** A light blue strip with the logo and "Análisis de candidaturas laborales con inteligencia artificial" is common to every screen. The page is dark, with an animated network of nodes drawn on a canvas (`bg.js`), and cards in dark translucent glass with light text. The animation runs slower, not frozen, when the system asks to reduce motion, and there is no pause control. `favicon.svg` is the logo. The welcome page and the access form need `bg.js`, `favicon.svg` and `style.css` before login, so they are in the public paths of `app/auth.py`.
+
 ## Design decisions
 
-- **The score is not computed by the LLM.** The plan is for the model to judge each requirement against the profile, citing the exact profile entry, and for the percentage to be calculated in code (OK = 1, Partial = 0.5, KO = 0), so it is reproducible and explainable.
+- **The score is not computed by the LLM.** The model judges each requirement against the profile, citing the exact profile entry; the quote is then checked in code, and the percentage is calculated in code (OK = 1, Partial = 0.5, KO = 0), so it is reproducible and explainable. The one thing code cannot check is whether a real quote really supports the requirement: that judgement stays with the model.
 - **The application is closed by default.** It will not start without `ACCESS_KEY`, and without it every route except `/health` answers `503`. A deployment that forgot the variable fails visibly instead of publishing an open application that spends the Gemini quota.
 - **Steps 1 and 2 do not use AI.** Uploading only validates and extracts text; all LLM work happens in step 3, inside one graph, so quota is only spent when the user starts the analysis.
 - **The user reviews the extracted profile.** Extraction errors would silently contaminate the match, so the graph pauses (`interrupt()`) and lets the user edit the profile before evaluating. The offer is not reviewed.
@@ -132,7 +150,7 @@ How it works:
 1. The key is read from the `ACCESS_KEY` environment variable. The user types it in `static/login.html`.
 2. `POST /auth/login` compares it in constant time. If it matches, the server sets a **cookie** (`HttpOnly`, `SameSite=Strict`, `Secure` when the request came through https) that lasts 8 hours. The cookie is created and checked by the backend; JavaScript cannot read it.
 3. The cookie never contains the key. It holds an expiry time and an HMAC signature made with `SESSION_SECRET`, a separate secret, so a stolen cookie gives no material to guess the key offline.
-4. A middleware in `app/auth.py` lets a request through only if its cookie is valid. Without a session, a browser asking for a page is redirected to `/login.html` and API calls get `401`. Only `/health` and what the login page needs (`login.html`, `login.js`, `style.css`) are public. Protected responses are sent with `Cache-Control: no-store`, so the browser does not show them again after logout.
+4. A middleware in `app/auth.py` lets a request through only if its cookie is valid. Without a session, a browser asking for a page is redirected to `/login.html` and API calls get `401`. Only `/health` and what the login page needs (`login.html`, `login.js`, `style.css`, `bg.js`, `favicon.svg`) are public. Protected responses are sent with `Cache-Control: no-store`, so the browser does not show them again after logout.
 5. `POST /auth/logout` deletes the cookie.
 
 Protection against guessing the key:
@@ -166,11 +184,11 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │   ├── auth.py                # access key, signed session cookie, middleware
 │   ├── login_limiter.py       # limit of failed login attempts per client
 │   ├── schemas.py             # Pydantic models for the API contract
-│   ├── prompts.py             # system prompts for the CV and offer extraction
+│   ├── prompts.py             # system prompts: CV extraction, offer extraction, evaluation
 │   ├── graph/
 │   │   ├── state.py           # MatchState (shared state of the graph)
-│   │   ├── nodes.py           # extraction nodes, cleaning functions, LLM call
-│   │   ├── builder.py         # compiles the graph once (checkpointer) and starts a run
+│   │   ├── nodes.py           # all nodes, cleaning functions, retry routing, LLM call
+│   │   ├── builder.py         # compiles the graph once (checkpointer), starts and resumes a run
 │   │   └── errors.py          # domain exceptions and user messages
 │   ├── routers/
 │   │   ├── auth.py            # POST /auth/login and POST /auth/logout
@@ -183,18 +201,21 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │       ├── document_store.py  # in-memory store of the raw CV and offer texts
 │       └── profile_store.py   # in-memory store of the profile
 ├── static/
-│   ├── index.html
-│   ├── login.html             # access key screen
+│   ├── index.html             # the four steps
+│   ├── login.html             # welcome page, then the access key screen
 │   ├── login.js
-│   ├── style.css
-│   └── app.js
+│   ├── app.js                 # steps, API calls, result, conclusions
+│   ├── bg.js                  # animated network background (canvas)
+│   ├── favicon.svg
+│   └── style.css
 ├── tests/
 │   ├── conftest.py            # sets ACCESS_KEY for the tests and gives every client a session
 │   ├── test_auth.py           # access key, session cookie, login limit, startup without key
 │   ├── test_cv.py             # file detection, text extraction, /cv and /profile
+│   ├── test_health.py         # /health
 │   ├── test_offer.py          # /offer
-│   ├── test_nodes.py          # extraction nodes, cleaning, LLM error handling
-│   ├── test_graph.py          # graph wiring, pause at review_human, resume
+│   ├── test_nodes.py          # extraction and evaluation nodes, verification, score, LLM error handling
+│   ├── test_graph.py          # graph wiring, pause at review_human, resume, retry loop
 │   ├── test_match.py          # POST /match, POST /match/{thread_id}/resume and their HTTP error codes
 │   ├── test_errors.py         # domain exceptions
 │   ├── test_prompts.py        # sanity checks of the system prompts
@@ -243,13 +264,13 @@ uvicorn app.main:app --reload
 
 Then open:
 
-- `http://127.0.0.1:8000/` for the three-step interface (it sends you to the login page until you enter the key).
+- `http://127.0.0.1:8000/` for the four-step interface (it sends you to the welcome and login page until you enter the key).
 - `http://127.0.0.1:8000/health` for the health check (the only route that needs no key).
 - `http://127.0.0.1:8000/docs` for the interactive API documentation generated by FastAPI (also behind the login).
 
 The static files are mounted last in `app/main.py` on purpose: a mount on `/` would otherwise capture every route registered after it.
 
-Until the second half of the graph is implemented, the frontend can start the analysis and show the extracted profile, but confirming the review and the result need the resume endpoint, which does not exist yet.
+The frontend has no automated tests: check it by hand in a browser (hard reload with Ctrl+F5 after changing static files, because they are cached).
 
 ## Running tests
 
@@ -273,6 +294,7 @@ The tests are deterministic, need no network or API key, and consume no quota:
 - Access tests check what is blocked and what is public, the cookie flags, forged and expired cookies, the secret rotation, the limit of failed attempts, that the application answers `503` without `ACCESS_KEY`, and (in a separate process) that it refuses to start without it.
 - `tests/conftest.py` sets `ACCESS_KEY` and `SESSION_SECRET` before the app is imported and gives every test client a valid session, so the other tests do not need to log in; the access tests remove it.
 - Router tests replace the graph and check the preconditions (`409` when a step is missing) and every error code, including `POST /match/{thread_id}/resume` (`200`, `404`, `422`, `502`, `503`, `401` without a session). One test runs the real graph with fake extraction nodes: `POST /match`, then resume, then a second resume (`404`).
+- Evaluation tests (`test_nodes.py`, `test_graph.py`) cover the mapping of the model output (missing, repeated or unknown statuses count as `KO`), the verification of quotes (case, whitespace and quote marks), the retry loop and its end when the attempts are over, and the score (weights, rounding half up, determinism).
 - Prompt tests catch stray curly braces (which LangChain would read as template variables) and leftover tags that contradict the human message.
 - Step 1 and step 2 tests check that the LLM is never called.
 
@@ -349,7 +371,8 @@ Done:
 - `evaluate` (one LLM call), `verify_evidence` (quotes must appear in the profile, with a bounded retry loop) and `compute_score` (in code).
 - Access control: shared key in an environment variable, login page, signed session cookie, logout, `SESSION_SECRET` separated from the key, limit of failed attempts, and a startup check that refuses to run without the key.
 - Extraction prompts structured in five sections, with prompt-injection guardrails and Spanish output.
-- Frontend with four steps (the fourth, "Conclusiones", is front-end only: a positive text chosen by score range, 0-25, 26-50, 51-75 and 76-100), character counters, loading indicators, disabled buttons while a request is running, and the profile review screen.
+- Frontend with four steps (the fourth, "Conclusiones", is front-end only), character counters, loading indicators, the profile review screen (skills as chips) and the result with each requirement next to its evidence. See [Frontend](#frontend).
+- A welcome page, a common light blue strip on every screen, dark glass cards, an animated network background and a favicon.
 - pytest suite and a GitHub Actions workflow that runs it on every push and pull request.
 
 Next:
