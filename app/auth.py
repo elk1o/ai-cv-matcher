@@ -19,7 +19,7 @@ COOKIE_NAME = "session"
 SESSION_SECONDS = 8 * 3600
 
 # Everything the login page itself needs, plus the health check (Render pings it).
-PUBLIC_PATHS = {"/health", "/login.html", "/login.js", "/style.css", "/auth/login", "/auth/logout"}
+PUBLIC_PATHS = {"/health", "/login.html", "/login.js", "/style.css", "/bg.js", "/favicon.svg", "/auth/login", "/auth/logout"}
 
 
 def get_access_key() -> str | None:

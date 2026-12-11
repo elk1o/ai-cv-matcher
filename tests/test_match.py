@@ -14,7 +14,7 @@ from app.graph.errors import (
 )
 from app.main import app
 from app.graph import builder
-from app.schemas import MatchInitialResponse, Profile, ProfileEntry, ProfileResponse, Requirement
+from app.schemas import MatchInitialResponse, Profile, OfferRequirement, OfferResponse, ProfileEntry, Requirement
 from app.services import document_store
 
 client = TestClient(app)
@@ -101,18 +101,24 @@ def test_match_translates_graph_errors_into_http_codes(monkeypatch, error, statu
 PROFILE_BODY = {"profile": {"skills": [{"title": "Python"}]}}
 
 
-def test_resume_returns_the_confirmed_profile(monkeypatch):
+def test_resume_returns_score_and_requirements(monkeypatch):
     seen = {}
 
     def fake_resume(thread_id, profile):
         seen["args"] = (thread_id, profile)
-        return ProfileResponse(profile=profile)
+        return OfferResponse(
+            score=50, requirements=[OfferRequirement(text="Python", status="Partial", evidence="Python")]
+        )
 
     monkeypatch.setattr("app.routers.match.resume_graph", fake_resume)
     response = client.post("/match/abc-123/resume", json=PROFILE_BODY)
     assert response.status_code == 200
-    assert response.json()["profile"]["skills"][0]["title"] == "Python"
+    assert response.json() == {
+        "score": 50,
+        "requirements": [{"text": "Python", "status": "Partial", "evidence": "Python"}],
+    }
     assert seen["args"][0] == "abc-123"
+    assert seen["args"][1].skills[0].title == "Python"
 
 
 def test_resume_unknown_thread_is_404(monkeypatch):
@@ -170,6 +176,13 @@ def test_full_flow_match_then_resume_then_double_click(monkeypatch):
 
     monkeypatch.setattr(builder, "extract_profile", fake_profile)
     monkeypatch.setattr(builder, "extract_offer", fake_offer)
+    def fake_evaluate(state):
+        evaluations = [
+            OfferRequirement(text=r.text, status="OK", evidence="Rust") for r in state["requirements"]
+        ]
+        return {"evaluations": evaluations, "attempts": 1, "log": ["eval"]}
+
+    monkeypatch.setattr(builder, "evaluate", fake_evaluate)
     monkeypatch.setattr(builder, "_graph", builder._compile_graph())
     store_both()
 
@@ -180,7 +193,10 @@ def test_full_flow_match_then_resume_then_double_click(monkeypatch):
     body = {"profile": {"skills": [{"title": "Rust"}]}}
     resumed = client.post(f"/match/{thread_id}/resume", json=body)
     assert resumed.status_code == 200
-    assert resumed.json()["profile"]["skills"][0]["title"] == "Rust"
+    assert resumed.json() == {
+        "score": 100,
+        "requirements": [{"text": "Python", "status": "OK", "evidence": "Rust"}],
+    }
 
     again = client.post(f"/match/{thread_id}/resume", json=body)  # double click
     assert again.status_code == 404

@@ -9,7 +9,8 @@ from langgraph.types import Command  # NEW (review)
 from app.graph import builder
 from app.graph.errors import ExtractionError, ModelQuotaError, ThreadNotFoundError
 from app.graph.state import MatchState
-from app.schemas import MatchInitialResponse, Profile, ProfileEntry, Requirement
+from app.graph import nodes
+from app.schemas import MatchInitialResponse, OfferRequirement, OfferResponse, Profile, ProfileEntry, Requirement
 
 
 def fake_profile_node(calls):
@@ -26,15 +27,30 @@ def fake_offer_node(calls):
     return node
 
 
+def fake_evaluate_node(calls):
+    """Quotes the first line of the profile for every requirement (a valid quote), or KO."""
+    def node(state):
+        calls.append(("evaluate", state.get("attempts", 0)))
+        lines = nodes._profile_lines(state["profile"])
+        evaluations = [
+            OfferRequirement(text=r.text, status="OK", evidence=lines[0]) if lines
+            else OfferRequirement(text=r.text, status="KO")
+            for r in state["requirements"]
+        ]
+        return {"evaluations": evaluations, "attempts": state.get("attempts", 0) + 1, "log": ["eval"]}
+    return node
+
+
 # NEW (review): the graph is compiled once at import time, so patching builder.extract_profile
 # is not enough any more. This fixture patches the nodes and THEN compiles a fresh graph
 # (with its own checkpointer) just for the test.
 @pytest.fixture
 def use_fake_nodes(monkeypatch):
-    def install(profile_node=None, offer_node=None, calls=None):
+    def install(profile_node=None, offer_node=None, calls=None, evaluate_node=None):
         calls = [] if calls is None else calls
         monkeypatch.setattr(builder, "extract_profile", profile_node or fake_profile_node(calls))
         monkeypatch.setattr(builder, "extract_offer", offer_node or fake_offer_node(calls))
+        monkeypatch.setattr(builder, "evaluate", evaluate_node or fake_evaluate_node(calls))
         monkeypatch.setattr(builder, "_graph", builder._compile_graph())
         return calls
     return install
@@ -97,6 +113,7 @@ def test_resume_applies_the_profile_edited_by_the_user(use_fake_nodes):
     edited = Profile(skills=[ProfileEntry(title="Rust")]).model_dump()
     final = builder._graph.invoke(Command(resume=edited), config_of(thread_id))
     assert [e.title for e in final["profile"].skills] == ["Rust"]  # the edit replaced the LLM's profile
+    assert final["result"].requirements[0].evidence == "Rust"  # and the evaluation used the edit
     assert builder._graph.get_state(config_of(thread_id)).next == ()  # finished
 
 
@@ -105,7 +122,8 @@ def test_resume_does_not_run_the_extraction_again(use_fake_nodes):
     thread_id = builder.build_graph("cv", "oferta").thread_id
     assert len(calls) == 2
     builder._graph.invoke(Command(resume=Profile().model_dump()), config_of(thread_id))
-    assert len(calls) == 2  # no new LLM calls on resume
+    assert [c[0] for c in calls].count("extract_profile") == 1  # no new extraction on resume
+    assert [c[0] for c in calls].count("extract_offer") == 1
 
 
 def test_resume_rejects_an_invalid_profile(use_fake_nodes):
@@ -124,19 +142,22 @@ def test_threads_are_independent(use_fake_nodes):
     assert builder._graph.get_state(config_of(second)).next == ("review_human",)  # still waiting
 
 
-def test_resume_graph_applies_the_edited_profile(use_fake_nodes):
+def test_resume_graph_returns_the_score_and_requirements_of_the_edited_profile(use_fake_nodes):
     use_fake_nodes()
     thread_id = builder.build_graph("cv", "oferta").thread_id
-    edited = Profile(skills=[ProfileEntry(title="Rust")])
-    result = builder.resume_graph(thread_id, edited)
-    assert [e.title for e in result.profile.skills] == ["Rust"]
+    result = builder.resume_graph(thread_id, Profile(skills=[ProfileEntry(title="Rust")]))
+    assert isinstance(result, OfferResponse)
+    assert result.score == 100
+    assert result.requirements[0].text == "Python"
+    assert result.requirements[0].evidence == "Rust"
 
 
 def test_resume_graph_does_not_repeat_the_extraction(use_fake_nodes):
     calls = use_fake_nodes()
     thread_id = builder.build_graph("cv", "oferta").thread_id
     builder.resume_graph(thread_id, Profile())
-    assert len(calls) == 2
+    assert [c[0] for c in calls].count("extract_profile") == 1
+    assert [c[0] for c in calls].count("extract_offer") == 1
 
 
 def test_resume_graph_unknown_thread_raises(use_fake_nodes):
@@ -146,13 +167,54 @@ def test_resume_graph_unknown_thread_raises(use_fake_nodes):
 
 
 def test_resume_graph_second_resume_raises_and_does_not_run_again(use_fake_nodes):
-    use_fake_nodes()
+    calls = use_fake_nodes()
     thread_id = builder.build_graph("cv", "oferta").thread_id
     builder.resume_graph(thread_id, Profile(skills=[ProfileEntry(title="Rust")]))
+    evaluations_before = [c for c in calls if c[0] == "evaluate"]
     with pytest.raises(ThreadNotFoundError):
         builder.resume_graph(thread_id, Profile(skills=[ProfileEntry(title="Go")]))
+    assert [c for c in calls if c[0] == "evaluate"] == evaluations_before  # nothing ran again
     final = builder._graph.get_state(config_of(thread_id)).values
     assert [e.title for e in final["profile"].skills] == ["Rust"]  # the second one did not apply
+    # Reading a finished thread deserializes every type of the state: all must be registered.
+    assert isinstance(final["result"], OfferResponse)
+    assert isinstance(final["evaluations"][0], OfferRequirement)
+
+
+def invented_then_real_evaluate(calls):
+    """First attempt invents a quote; the following ones quote the profile."""
+    def node(state):
+        attempt = state.get("attempts", 0)
+        calls.append(("evaluate", attempt))
+        evidence = "una cita inventada" if attempt == 0 else nodes._profile_lines(state["profile"])[0]
+        evaluations = [OfferRequirement(text=r.text, status="OK", evidence=evidence) for r in state["requirements"]]
+        return {"evaluations": evaluations, "attempts": attempt + 1, "log": ["eval"]}
+    return node
+
+
+def test_invented_evidence_sends_the_graph_back_to_evaluate(use_fake_nodes):
+    calls = use_fake_nodes()
+    use_fake_nodes(calls=calls, evaluate_node=invented_then_real_evaluate(calls))
+    thread_id = builder.build_graph("cv", "oferta").thread_id
+    result = builder.resume_graph(thread_id, Profile(skills=[ProfileEntry(title="Rust")]))
+    assert [c for c in calls if c[0] == "evaluate"] == [("evaluate", 0), ("evaluate", 1)]
+    assert result.requirements[0].status == "OK" and result.requirements[0].evidence == "Rust"
+
+
+def test_the_retry_loop_ends_and_downgrades_evidence_that_is_never_real(use_fake_nodes):
+    calls = []
+
+    def always_invents(state):
+        calls.append(("evaluate", state.get("attempts", 0)))
+        evaluations = [OfferRequirement(text=r.text, status="OK", evidence="inventado") for r in state["requirements"]]
+        return {"evaluations": evaluations, "attempts": state.get("attempts", 0) + 1, "log": ["eval"]}
+
+    use_fake_nodes(calls=calls, evaluate_node=always_invents)
+    thread_id = builder.build_graph("cv", "oferta").thread_id
+    result = builder.resume_graph(thread_id, Profile(skills=[ProfileEntry(title="Rust")]))
+    assert len([c for c in calls if c[0] == "evaluate"]) == nodes.MAX_EVALUATION_ATTEMPTS  # it stopped
+    assert result.requirements[0].status == "KO" and result.requirements[0].evidence is None
+    assert result.score == 0
 
 
 def test_checkpointer_registers_our_types_so_it_does_not_warn(use_fake_nodes, caplog):

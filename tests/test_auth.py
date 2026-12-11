@@ -119,7 +119,7 @@ def test_pages_redirect_to_login_in_a_browser(client, protected, path):
     assert response.headers["location"] == "/login.html"
 
 
-@pytest.mark.parametrize("path", ["/health", "/login.html", "/login.js", "/style.css"])
+@pytest.mark.parametrize("path", ["/health", "/login.html", "/login.js", "/style.css", "/bg.js", "/favicon.svg"])
 def test_public_paths_need_no_session(client, protected, path):
     assert client.get(path).status_code == 200
 

@@ -5,6 +5,14 @@ const input = document.getElementById("access-key");
 const button = document.getElementById("login-btn");
 const errorBox = document.getElementById("login-error");
 
+// Phase 1: welcome (instructions). Phase 2: the access form.
+document.getElementById("start-btn").addEventListener("click", () => {
+  document.getElementById("welcome-main").hidden = true;
+  document.getElementById("login-main").hidden = false;
+  window.scrollTo({ top: 0 });
+  input.focus();
+});
+
 function showError(text) {
   errorBox.textContent = text; // textContent, never innerHTML
   errorBox.hidden = false;
@@ -43,4 +51,3 @@ form.addEventListener("submit", async (event) => {
   input.focus();
 });
 
-input.focus();
