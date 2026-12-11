@@ -3,15 +3,49 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CV Matcher - Acceso</title>
+  <title>Analista IA de ofertas de empleo - Acceso</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="site-header">
-    <h1>CV Matcher</h1>
+  <canvas id="bg-canvas" aria-hidden="true"></canvas>
+
+  <!-- The same strip as in the rest of the application, in both phases -->
+  <header class="site-header compact">
+    <div class="hero">
+      <div class="brand">
+        <svg class="brand-logo" viewBox="0 0 40 40" width="52" height="52" aria-hidden="true" focusable="false">
+          <g stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="12" y1="13" x2="28" y2="11"/><line x1="12" y1="13" x2="17" y2="28"/>
+            <line x1="28" y1="11" x2="17" y2="28"/><line x1="28" y1="11" x2="30" y2="27"/>
+            <line x1="17" y1="28" x2="30" y2="27"/>
+          </g>
+          <g fill="currentColor"><circle cx="12" cy="13" r="3.6"/><circle cx="28" cy="11" r="3.6"/><circle cx="17" cy="28" r="3.6"/><circle cx="30" cy="27" r="3.6"/></g>
+        </svg>
+        <h1 class="strip-title">Análisis de candidaturas laborales con inteligencia artificial</h1>
+      </div>
+    </div>
   </header>
 
-  <main>
+  <!-- Phase 1: welcome -->
+  <main id="welcome-main">
+    <section class="welcome-card" aria-labelledby="h-welcome">
+      <h2 id="h-welcome" class="welcome-title">Descubre cuánto encaja tu CV con la oferta que quieres, antes de presentarte</h2>
+      <p class="welcome-lead">La IA lee tu perfil y cada requisito de la oferta, y te muestra con evidencias dónde destacas y qué puedes reforzar para llegar mejor a la entrevista.</p>
+      <ol class="how">
+        <li><strong>La IA lee tu CV</strong><span>Extrae tu experiencia, formación y habilidades y las ordena por secciones.</span></li>
+        <li><strong>Tú lo revisas</strong><span>Corriges o completas lo que la IA haya entendido mal antes de que se analice nada.</span></li>
+        <li><strong>Puntuación con evidencias</strong><span>La IA compara tu perfil con cada requisito; después, un código comprueba que cada cita sale de verdad de tu CV y calcula la nota.</span></li>
+      </ol>
+      <p class="hero-note">Tu archivo no se guarda: solo se conserva su texto en memoria mientras trabajas y puedes borrarlo cuando quieras. El análisis lo hace Gemini, de Google.</p>
+      <div class="hero-cta">
+        <button id="start-btn" class="btn primary large" type="button">Empezar</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Phase 2: access -->
+  <main id="login-main" hidden>
     <section class="login-card card">
       <h2>Acceso</h2>
       <p class="lead">Introduce la clave de acceso para usar la aplicación.</p>
@@ -26,6 +60,7 @@
     </section>
   </main>
 
+  <script src="bg.js"></script>
   <script src="login.js"></script>
 </body>
 </html>

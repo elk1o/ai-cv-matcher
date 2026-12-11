@@ -6,7 +6,7 @@ CV Matcher is a web application that compares a job offer with your CV. You uplo
 
 The backend is built with FastAPI, LangChain, and LangGraph, with Gemini as the model. The frontend is a dependency-free single page served by the same FastAPI app, so the whole project is a single deployment.
 
-This project is in active development. The whole application is protected by an access key. The current version reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). The endpoint that resumes the graph exists, but it only returns the confirmed profile for now; the matching itself (`evaluate`, `verify_evidence`, `compute_score`) is not implemented yet; see [Project status](#project-status) for what works today and what comes next.
+This project is in active development. The whole application is protected by an access key. The current version reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). After the review, the graph compares the profile with each requirement of the offer (`evaluate`), checks that every quoted evidence really appears in the profile (`verify_evidence`), and computes the score in code (`compute_score`); see [Project status](#project-status) for what works today and what comes next.
 
 ## What is included
 
@@ -38,8 +38,11 @@ Step 3  POST /match   LangGraph graph
                               ▼
                       review_human   <- interrupt(): the graph PAUSES here
                       -> returns {thread_id, profile} for manual review
-Step 3b POST /match/{thread_id}/resume  -> resumes with the confirmed profile (response PROVISIONAL)
-        planned:      evaluate -> verify_evidence -> compute_score
+Step 3b POST /match/{thread_id}/resume  -> resumes with the confirmed profile
+                      evaluate         <- ONE LLM call: OK / Partial / KO + a quote per requirement
+                      verify_evidence  <- code: the quote must appear in the profile (back to evaluate if not)
+                      compute_score    <- code: OK = 1, Partial = 0.5, KO = 0 -> 0-100
+                      -> returns {score, requirements}
 ```
 
 Only the CV profile is reviewed by the user; the requirements extracted from the offer are accepted as the model returned them.
@@ -96,11 +99,15 @@ The graph does not finish after the extraction: it stops at `review_human` so th
 - **One `thread_id` per analysis** (`uuid4`). It identifies the paused run, so two users analysing at the same time do not interfere.
 - **`review_human` does nothing else.** When the graph resumes, the node runs again from its first line, so it contains no LLM call that would be repeated. The profile sent back by the user is validated as a `Profile` before replacing the one the model produced.
 - **The extraction is not repeated on resume**: only the interrupted node runs again.
-- **Resuming** (`POST /match/{thread_id}/resume`, `resume_graph` in `builder.py`). Before resuming, it checks with `get_state` that the thread exists and is paused at `review_human`; otherwise it raises `ThreadNotFoundError` (`404`). A second resume of the same thread (a double click) therefore gets `404` and does not run again. Threads never expire by time: they live in memory until the server restarts. The response is provisional (the confirmed profile) until the evaluation exists.
-- **The checkpointer registers our types.** `MemorySaver` uses a `JsonPlusSerializer` with `allowed_msgpack_modules` listing `app.schemas.Profile` and `app.schemas.Requirement`. Without it, langgraph warns when reading them from a checkpoint and will block them in a future version. Any new type stored in the state must be added to `_ALLOWED_MSGPACK_MODULES` in `builder.py`.
+- **Resuming** (`POST /match/{thread_id}/resume`, `resume_graph` in `builder.py`). Before resuming, it checks with `get_state` that the thread exists and is paused at `review_human`; otherwise it raises `ThreadNotFoundError` (`404`). A second resume of the same thread (a double click) therefore gets `404` and does not run again. Threads never expire by time: they live in memory until the server restarts. It then runs `evaluate`, `verify_evidence` and `compute_score` and returns `{score, requirements}`.
+- **The checkpointer registers our types.** `MemorySaver` uses a `JsonPlusSerializer` with `allowed_msgpack_modules` listing `app.schemas.Profile`, `Requirement`, `OfferRequirement` and `OfferResponse`. Without it, langgraph warns when reading them from a checkpoint and will block them in a future version. Any new type stored in the state must be added to `_ALLOWED_MSGPACK_MODULES` in `builder.py`.
 - **Both extraction branches must finish first.** `review_human` is joined to both (`add_edge(["extract_profile", "extract_offer"], "review_human")`); two separate edges would run it twice.
 
-Resuming the graph (`Command(resume=...)` from an endpoint) is not implemented yet: the tests resume it directly. See [Project status](#project-status).
+#### Evaluation (after the review)
+
+- **`evaluate` is the only node that reasons**, with ONE LLM call. The model receives the confirmed profile and the numbered requirements and answers, per requirement, `number`, `status` (`OK`, `Partial` or `KO`) and a literal quote (`evidence`). The schema has no limits and `status` is a plain string, because Gemini rejects nested limits; both are validated in code. The text of each requirement always comes from the offer, never from the model, and a missing, repeated or unknown status counts as `KO`.
+- **`verify_evidence` is code.** The model sometimes invents quotes, so every `OK` or `Partial` quote must appear in the profile (ignoring case, whitespace, quote marks and ellipsis). If something is not found and there are attempts left (`MAX_EVALUATION_ATTEMPTS = 2`, counted in `attempts`), the graph goes back to `evaluate`. When the attempts are over, the unverified evaluations become `KO` without evidence, so an invented quote never reaches the user and the loop always ends.
+- **`compute_score` is code**, never the model: `OK` = 1, `Partial` = 0.5, `KO` = 0, the average as a percentage rounded half up. The same evaluations always give the same score. Whether a mandatory requirement should weigh more than a nice-to-have is still an open decision.
 
 The extraction prompts ask for the output in Spanish: if the CV or the offer is written in another language, the profile and the requirements are translated, except proper names, technologies, and tools.
 
@@ -285,11 +292,11 @@ This is the contract defined by the schemas in `app/schemas.py`. Every endpoint 
 | Upload an offer | `POST /offer` | `{"offer": "..."}` | `{"characters": 1234}` |
 | Start the analysis | `POST /match` | none (uses the stored CV and offer) | `{"thread_id": "...", "profile": {...}}`; the graph is paused waiting for the review |
 | Delete the user's data | `DELETE /profile` | none | `204 No Content` |
-| Resume the analysis | `POST /match/{thread_id}/resume` | `{"profile": {...}}` | **Provisional:** `{"profile": {...}}` (the confirmed profile). It will become `{"score": 72, "requirements": [...]}` when the evaluation exists |
+| Resume the analysis | `POST /match/{thread_id}/resume` | `{"profile": {...}}` | `{"score": 72, "requirements": [...]}` |
 
 A profile has the sections `experience`, `education`, `courses`, `skills`, `languages`, and `achievements`, each a list of up to 50 entries. An entry is `{"title": "...", "detail": "..."}`: `title` is required (1 to 200 characters), `detail` is optional (up to 2000), and surrounding whitespace is stripped.
 
-The offer text must be between 10 and 8000 characters after stripping. The planned result `score` is an integer from 0 to 100. Each requirement of the result is `{"text": "...", "status": "...", "evidence": "..."}`, where `status` is `OK`, `Partial`, or `KO`, and `evidence` is optional and `null` when the profile has nothing to support the requirement.
+The offer text must be between 10 and 8000 characters after stripping. The result `score` is an integer from 0 to 100. Each requirement of the result is `{"text": "...", "status": "...", "evidence": "..."}`, where `status` is `OK`, `Partial`, or `KO`, and `evidence` is optional and `null` when the profile has nothing to support the requirement.
 
 Error responses (the `detail` message is in Spanish, since the user sees it):
 
@@ -338,17 +345,17 @@ Done:
 - Step 1 and step 2: server-side validation, local text extraction, and in-memory storage, without any LLM call.
 - LangGraph graph with the two extraction nodes running in parallel, error handling for quota and overload, and `POST /match` returning the profile for review.
 - Human review: `review_human` with `interrupt()`, an in-memory checkpointer, the graph compiled once, and a real `thread_id` per analysis.
-- `POST /match/{thread_id}/resume`: resumes the paused graph with the confirmed profile (`404` for an unknown or already finished thread). Its response is provisional.
+- `POST /match/{thread_id}/resume`: resumes the paused graph with the confirmed profile (`404` for an unknown or already finished thread). It then evaluates the requirements and returns `{score, requirements}`.
+- `evaluate` (one LLM call), `verify_evidence` (quotes must appear in the profile, with a bounded retry loop) and `compute_score` (in code).
 - Access control: shared key in an environment variable, login page, signed session cookie, logout, `SESSION_SECRET` separated from the key, limit of failed attempts, and a startup check that refuses to run without the key.
 - Extraction prompts structured in five sections, with prompt-injection guardrails and Spanish output.
-- Frontend with the three steps, character counters, loading indicators, disabled buttons while a request is running, and the profile review screen.
+- Frontend with four steps (the fourth, "Conclusiones", is front-end only: a positive text chosen by score range, 0-25, 26-50, 51-75 and 76-100), character counters, loading indicators, disabled buttons while a request is running, and the profile review screen.
 - pytest suite and a GitHub Actions workflow that runs it on every push and pull request.
 
 Next:
 
-1. `evaluate`, `verify_evidence` (with a retry loop), and `compute_score`; the response of `POST /match/{thread_id}/resume` will then become `{score, requirements}`.
-2. Delete the paused runs of the checkpointer when the user deletes their data, and clean up abandoned ones.
-3. Add persistence (an optional, consented "save my profile"), per-user data isolation, per-user access, and a daily usage quota.
+1. Delete the paused runs of the checkpointer when the user deletes their data, and clean up abandoned ones.
+2. Add persistence (an optional, consented "save my profile"), per-user data isolation, per-user access, and a daily usage quota.
 
 ## Author
 

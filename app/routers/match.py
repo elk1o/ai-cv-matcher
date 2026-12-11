@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException
 
 from app.graph.builder import build_graph, resume_graph
-from app.schemas import MatchInitialResponse, ProfileConfirmRequest, ProfileResponse
+from app.schemas import MatchInitialResponse, OfferResponse, ProfileConfirmRequest
 from app.graph.errors import ExtractionError, ModelQuotaError, ModelUnavailableError, ThreadNotFoundError
 from app.services.document_store import DEFAULT_USER, get_cv_text, get_offer_text
 
@@ -24,9 +24,8 @@ def match():
         raise HTTPException(status_code=502, detail=str(exc))
 
 
-@router.post("/match/{thread_id}/resume", response_model=ProfileResponse)
+@router.post("/match/{thread_id}/resume", response_model=OfferResponse)
 def resume(thread_id: str, body: ProfileConfirmRequest):
-    # response_model is PROVISIONAL (see resume_graph): it will become {score, requirements}.
     try:
         return resume_graph(thread_id, body.profile)
     except ThreadNotFoundError as exc:

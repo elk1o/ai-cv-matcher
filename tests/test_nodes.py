@@ -5,6 +5,7 @@ from langchain_core.exceptions import ModelAPIError, ModelRateLimitError
 from langchain_core.runnables import RunnableLambda
 
 from app.graph import nodes
+from app.schemas import OfferRequirement, Profile, ProfileEntry, Requirement
 from app.graph.errors import (
     MODEL_UNAVAILABLE_MESSAGE,
     QUOTA_MESSAGE,
@@ -13,6 +14,17 @@ from app.graph.errors import (
     ModelUnavailableError,
 )
 from app.graph.nodes import (
+    MAX_EVALUATION_ATTEMPTS,
+    MAX_EVIDENCE_CHARS,
+    _EvaluationDraft,
+    _EvaluationsDraft,
+    _format_for_evaluation,
+    _profile_lines,
+    _to_evaluations,
+    compute_score,
+    evaluate,
+    route_after_verify,
+    verify_evidence,
     MAX_REQUIREMENT_CHARS,
     MAX_REQUIREMENTS,
     _build_prompt,
@@ -272,3 +284,171 @@ def test_extract_offer_node_returns_clean_requirements(monkeypatch):
     assert seen["system_prompt"] == nodes.OFFER_EXTRACTION_SYSTEM_PROMPT
     assert [(r.text, r.mandatory) for r in out["requirements"]] == [("Python", True), ("Docker", False)]
     assert len(out["log"]) == 1
+
+# ---------------------------------------------------------------------------
+# evaluate / verify_evidence / compute_score
+# ---------------------------------------------------------------------------
+PROFILE = Profile(
+    experience=[ProfileEntry(title="Backend en Acme", detail="3 años con Python y FastAPI")],
+    skills=[ProfileEntry(title="Docker")],
+)
+REQS = [
+    Requirement(text="3+ años de Python", mandatory=True),
+    Requirement(text="Docker", mandatory=True),
+    Requirement(text="Kubernetes", mandatory=False),
+]
+
+
+def draft_of(*items) -> _EvaluationsDraft:
+    return _EvaluationsDraft(
+        evaluations=[_EvaluationDraft(number=n, status=s, evidence=e) for n, s, e in items]
+    )
+
+
+def make_state(evaluations, attempts=1, profile=PROFILE):
+    return {"profile": profile, "requirements": REQS, "evaluations": evaluations, "attempts": attempts}
+
+
+def ev(status, evidence=None, text="r"):
+    return OfferRequirement(text=text, status=status, evidence=evidence)
+
+
+def test_evaluation_draft_schema_has_no_limits():
+    schema = str(_EvaluationsDraft.model_json_schema())
+    for keyword in ("maxItems", "minItems", "maxLength", "minLength", "enum"):
+        assert keyword not in schema
+
+
+def test_format_for_evaluation_numbers_the_requirements_and_lists_the_profile():
+    text = _format_for_evaluation(PROFILE, REQS)
+    assert "1. 3+ años de Python" in text and "3. Kubernetes" in text
+    assert "- Backend en Acme: 3 años con Python y FastAPI" in text
+    assert "- Docker" in text
+
+
+def test_to_evaluations_keeps_the_order_and_the_text_of_the_offer():
+    draft = draft_of((2, "OK", "Docker"), (1, "Partial", "3 años con Python"), (3, "KO", ""))
+    result = _to_evaluations(draft, REQS)
+    assert [r.text for r in result] == [r.text for r in REQS]  # texts come from our requirements
+    assert [r.status for r in result] == ["Partial", "OK", "KO"]
+    assert result[2].evidence is None
+
+
+def test_to_evaluations_missing_requirement_is_ko():
+    result = _to_evaluations(draft_of((1, "OK", "Docker")), REQS)
+    assert [r.status for r in result] == ["OK", "KO", "KO"]
+
+
+@pytest.mark.parametrize("status", ["Maybe", "ok", "", "Cumple"])
+def test_to_evaluations_unknown_status_is_ko(status):
+    result = _to_evaluations(draft_of((1, status, "Docker")), REQS)
+    assert result[0].status == "KO" and result[0].evidence is None
+
+
+def test_to_evaluations_ok_without_evidence_is_ko():
+    assert _to_evaluations(draft_of((1, "OK", "  ")), REQS)[0].status == "KO"
+
+
+def test_to_evaluations_ko_never_keeps_evidence_and_truncates_long_evidence():
+    result = _to_evaluations(draft_of((1, "KO", "algo"), (2, "OK", "D" * 5000)), REQS)
+    assert result[0].evidence is None
+    assert len(result[1].evidence) == MAX_EVIDENCE_CHARS
+
+
+def test_to_evaluations_repeated_number_first_one_wins():
+    result = _to_evaluations(draft_of((1, "OK", "Docker"), (1, "KO", "")), REQS)
+    assert result[0].status == "OK"
+
+
+def test_evaluate_node_calls_the_model_once_and_counts_the_attempt(fake_model):
+    prompts = []
+
+    def behaviour(prompt_value):
+        prompts.append(prompt_value.to_string())
+        return draft_of((1, "OK", "3 años con Python y FastAPI"), (2, "OK", "Docker"), (3, "KO", ""))
+
+    fake_model(behaviour)
+    out = evaluate({"profile": PROFILE, "requirements": REQS, "attempts": 1})
+    assert len(prompts) == 1
+    assert "Kubernetes" in prompts[0] and "Docker" in prompts[0]
+    assert out["attempts"] == 2
+    assert [e.status for e in out["evaluations"]] == ["OK", "OK", "KO"]
+
+
+def test_evaluate_node_translates_quota_errors(fake_model):
+    def behaviour(_pv):
+        raise ModelRateLimitError("429")
+
+    fake_model(behaviour)
+    with pytest.raises(ModelQuotaError):
+        evaluate({"profile": PROFILE, "requirements": REQS})
+
+
+def test_profile_lines_has_every_entry():
+    assert _profile_lines(PROFILE) == ["Backend en Acme: 3 años con Python y FastAPI", "Docker"]
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    ["Docker", "docker", "3 años con Python", '"3 años con Python"', "…3 años con Python…", "3  años\ncon Python"],
+)
+def test_verify_accepts_literal_quotes_ignoring_case_whitespace_and_quote_marks(evidence):
+    state = make_state([ev("OK", evidence)])
+    assert route_after_verify(state) == "compute_score"
+    verify_evidence(state)  # nothing to change
+
+
+@pytest.mark.parametrize("evidence", ["Kubernetes", "5 años con Python", "Docker y Kubernetes", None, ""])
+def test_verify_detects_an_invented_or_missing_quote(evidence):
+    state = make_state([ev("OK", evidence)], attempts=1)
+    assert route_after_verify(state) == "evaluate"
+    assert "evaluations" not in verify_evidence(state)  # attempts left: leave it for the retry
+
+
+def test_verify_downgrades_unverified_evaluations_when_attempts_are_over():
+    state = make_state([ev("OK", "inventado", "a"), ev("Partial", "Docker", "b"), ev("KO", None, "c")],
+                       attempts=MAX_EVALUATION_ATTEMPTS)
+    out = verify_evidence(state)["evaluations"]
+    assert [(e.status, e.evidence) for e in out] == [("KO", None), ("Partial", "Docker"), ("KO", None)]
+    assert [e.text for e in out] == ["a", "b", "c"]
+    assert route_after_verify({**state, "evaluations": out}) == "compute_score"  # the loop ends
+
+
+def test_verify_does_not_look_for_quotes_in_ko():
+    assert route_after_verify(make_state([ev("KO", None)])) == "compute_score"
+
+
+@pytest.mark.parametrize(
+    "statuses, score",
+    [
+        (["OK", "OK", "OK"], 100),
+        (["KO", "KO", "KO"], 0),
+        (["OK", "Partial", "KO"], 50),
+        (["Partial"], 50),
+        (["OK", "OK", "Partial"], 83),   # 83.33 -> 83
+        (["OK", "Partial", "Partial", "KO", "KO", "KO", "KO", "KO"], 25),
+        (["Partial"] * 3 + ["KO"] * 5, 19),  # 18.75 -> 19
+        (["Partial"] + ["KO"] * 7, 6),  # 6.25 -> 6
+        (["Partial", "KO"] * 1, 25),
+    ],
+)
+def test_compute_score_is_ok_1_partial_half_ko_0(statuses, score):
+    evaluations = [ev(s, "x" if s != "KO" else None) for s in statuses]
+    result = compute_score({"evaluations": evaluations})["result"]
+    assert result.score == score
+    assert result.requirements == evaluations
+
+
+def test_compute_score_rounds_halves_up():
+    # 1 Partial + 1 OK out of 8 = 18.75 is not a half; 4 requirements with 0.5 total = 12.5 -> 13
+    evaluations = [ev("Partial", "x")] + [ev("KO")] * 3
+    assert compute_score({"evaluations": evaluations})["result"].score == 13
+
+
+def test_compute_score_is_deterministic():
+    evaluations = [ev("OK", "x"), ev("Partial", "x"), ev("KO")]
+    assert compute_score({"evaluations": evaluations}) == compute_score({"evaluations": evaluations})
+
+
+def test_compute_score_without_evaluations_is_zero():
+    assert compute_score({"evaluations": []})["result"].score == 0

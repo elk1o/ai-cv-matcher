@@ -14,18 +14,48 @@ const LIMITS = {
 };
 
 // Oferta ficticia para probar el flujo sin buscar una real.
-const EXAMPLE_OFFER = `Desarrollador/a Backend Python — Empresa Ejemplo S.L.
+const EXAMPLE_OFFER = `Backend Developer con IA Generativa (Python) — Empresa Ejemplo S.L.
 
-Buscamos una persona para incorporarse a nuestro equipo de producto.
+Sobre nosotros
+Somos un equipo de producto de 40 personas que crea herramientas de productividad para
+departamentos de recursos humanos. Estamos incorporando modelos de lenguaje (LLM) a nuestra
+plataforma y buscamos reforzar el equipo de backend.
 
-Requisitos:
-- 3+ años de experiencia con Python
-- Conocimientos de FastAPI o Django
-- SQL y bases de datos relacionales
-- Git y trabajo con control de versiones
-- Inglés B2
+Qué harás
+- Diseñar y mantener APIs REST para las funciones de IA generativa del producto.
+- Integrar modelos de lenguaje (Gemini, OpenAI, Anthropic) con salidas estructuradas.
+- Construir flujos con varios agentes y revisión humana usando LangGraph.
+- Escribir tests y vigilar la calidad, el coste y la latencia de las llamadas a los modelos.
+- Participar en revisiones de código y en las decisiones de arquitectura.
 
-Valorable: Docker, AWS, tests automatizados.`;
+Requisitos
+- 4+ años de experiencia como desarrollador backend con Python.
+- Experiencia sólida con FastAPI o Django, y con APIs REST.
+- Experiencia integrando LLMs mediante API (OpenAI, Gemini, Anthropic u otros).
+- Conocimientos de LangChain y/o LangGraph.
+- Prompt engineering y salidas estructuradas (JSON Schema, Pydantic).
+- SQL y bases de datos relacionales (PostgreSQL).
+- Testing automatizado con pytest.
+- Docker y Git.
+- Inglés B2 o superior.
+
+Se valorará
+- Experiencia con RAG y bases de datos vectoriales (Chroma, pgvector).
+- Conocimientos de seguridad aplicada a LLMs (prompt injection, protección de datos).
+- Experiencia en la nube (AWS o GCP) y CI/CD con GitHub Actions.
+- Evaluación de modelos y de la calidad de las respuestas.
+- Titulación en Ingeniería Informática o similar.
+- Contribuciones a proyectos de código abierto.
+
+Qué ofrecemos
+- Salario: 45.000 - 60.000 euros brutos al año, según experiencia.
+- Modalidad híbrida: 2 días en oficina en Valencia y 3 en remoto.
+- Horario flexible y 25 días de vacaciones.
+- Presupuesto anual de formación y seguro médico.
+
+Proceso de selección
+Entrevista inicial de 30 minutos, prueba técnica y entrevista con el equipo.
+Envía tu CV a talento@empresa-ejemplo.example.`;
 
 // Claves = las del schema Profile del backend.
 const SECTIONS = [
@@ -36,6 +66,99 @@ const SECTIONS = [
   ["languages", "Idiomas"],
   ["achievements", "Logros"],
 ];
+
+// Secciones que se muestran como "globitos" en lugar de una tarjeta por entrada (suelen ser muchas).
+const CHIP_SECTIONS = new Set(["skills"]);
+
+// Paso 4: un texto según el tramo de la puntuación. Tono siempre positivo: cada tramo destaca
+// lo que sí aporta el resultado. `max` es el límite superior (incluido) de cada tramo.
+const CONCLUSIONS = [
+  {
+    max: 25,
+    cls: "low",
+    title: "Un punto de partida muy distinto",
+    text: [
+      "Esta oferta pide un perfil bastante alejado del que tienes hoy, y saberlo ya es una buena noticia: " +
+        "te ahorra tiempo y te permite enfocar tu energía donde más rinde. Que una oferta no encaje no dice " +
+        "nada malo de ti; solo indica que ahora mismo hay otras donde tu trayectoria brillaría más.",
+      "Quizá lo más sensato sea buscar ofertas más cercanas a tu experiencia. Aun así, no descartes esta " +
+        "del todo: puede servirte como mapa de hacia dónde podrías crecer si ese es el camino que te atrae.",
+      "Y mira lo que sí hay: los requisitos que cumples, aunque sean pocos, son la base sobre la que " +
+        "construir. Cada conocimiento o experiencia que ya tienes es un punto de apoyo para llegar más lejos.",
+    ],
+    tips: [
+      "Busca ofertas con requisitos más cercanos a lo que ya haces y vuelve a pasarlas por el análisis.",
+      "Guarda esta oferta como referencia y anota qué conocimientos o experiencias se repiten en puestos como este.",
+      "Si el puesto te atrae de verdad, elige uno o dos requisitos y empieza a trabajarlos con formación, práctica o voluntariado.",
+      "Revisa si tu CV recoge todo lo que sabes hacer: a veces tu perfil es mejor que lo que dice el papel.",
+    ],
+  },
+  {
+    max: 50,
+    cls: "mid-low",
+    title: "Tienes una base sobre la que construir",
+    text: [
+      "Cumples una parte importante de lo que piden, y eso demuestra que vas en buena dirección. Todavía " +
+        "hay huecos, pero estás más cerca de lo que parece: muchos requisitos se pueden cerrar con un poco " +
+        "de formación o con experiencia bien elegida.",
+      "Los requisitos marcados como parciales son tu mejor oportunidad: ya tienes parte del camino hecho " +
+        "y suelen ser los más fáciles de reforzar. Empezar por ellos es la forma más rápida de acercarte a lo que piden.",
+      "Si esta oferta te entusiasma, puedes presentarte destacando lo que sí encaja y mostrando ganas de " +
+        "aprender el resto. Si no, hay otras ofertas más afines donde tu perfil sería un candidato mucho más fuerte.",
+    ],
+    tips: [
+      "Empieza por los requisitos parciales: son los que más puntos pueden ganar con menos esfuerzo.",
+      "Busca una forma de practicar lo que te falta: un curso, una colaboración, un trabajo temporal o una tarea nueva en tu puesto actual.",
+      "Si decides presentarte, abre tu carta con lo que sí cumples y explica cómo cubrirás lo demás.",
+      "Compara con otras ofertas parecidas: quizá encuentres una donde tu perfil encaje todavía mejor.",
+    ],
+  },
+  {
+    max: 75,
+    cls: "mid-high",
+    title: "Buen encaje con la oferta",
+    text: [
+      "Tu perfil encaja bien con lo que buscan: cubres buena parte de los requisitos y tienes argumentos " +
+        "reales para presentarte. Con este resultado, tiene todo el sentido que des el paso y te postules.",
+      "Lo que te falta es perfectamente abordable y, en muchos procesos de selección, no es un obstáculo: " +
+        "muchas empresas valoran más la capacidad de aprender y las ganas que tenerlo todo ya dominado.",
+      "Ahora el objetivo es que quien lea tu CV vea tus puntos fuertes sin esfuerzo, y que llegues a la " +
+        "entrevista sabiendo cómo hablar tanto de lo que dominas como de lo que estás aprendiendo.",
+    ],
+    tips: [
+      "Adapta tu CV a esta oferta: pon arriba la experiencia y las habilidades que más coinciden con los requisitos.",
+      "Prepara un ejemplo concreto (qué hiciste, cómo y con qué resultado) para cada requisito que cumples.",
+      "Piensa cómo explicarás los requisitos parciales: lo que ya sabes, lo que te falta y cómo lo aprenderías.",
+      "Infórmate sobre la empresa y el puesto; llegar a la entrevista con buenas preguntas suma mucho.",
+    ],
+  },
+  {
+    max: 100,
+    cls: "high",
+    title: "Un encaje excelente",
+    text: [
+      "Enhorabuena: tu perfil encaja muy bien con lo que piden. Es una oportunidad para presentarte con " +
+        "confianza, porque tienes evidencias reales de tu experiencia para la mayoría de los requisitos de la oferta.",
+      "Con un encaje así, lo que marcará la diferencia es la forma de contarlo: que tu CV deje claros tus " +
+        "logros de un vistazo y que en la entrevista puedas apoyarte en ejemplos concretos y recientes.",
+      "Si te falta algún requisito, no lo escondas ni te frenes por ello: plantéalo con naturalidad, " +
+        "porque la base que aportas es muy sólida y se nota.",
+    ],
+    tips: [
+      "No lo dejes para mañana: las ofertas con buen encaje suelen recibir muchas candidaturas.",
+      "Revisa que tu CV muestre las evidencias de cada requisito, con datos y resultados cuando puedas.",
+      "Prepara dos o tres historias breves de tu experiencia que ilustren lo que más pide la oferta.",
+      "Piensa también qué quieres tú del puesto: un buen encaje también debe ser un puesto que te guste.",
+    ],
+  },
+];
+
+function conclusionFor(score) {
+  return CONCLUSIONS.find((tier) => score <= tier.max) ?? CONCLUSIONS.at(-1);
+}
+
+// Resultado del último análisis, para el paso 4 (solo vive en el navegador).
+let lastResult = null;
 
 // Claves = los valores de OfferRequirement.status del backend.
 const STATUS = {
@@ -101,6 +224,8 @@ function setBusy(value) {
   $("consent").disabled = value;
   $("offer-text").readOnly = value;
   $("example-btn").disabled = value;
+  // Redibuja la revisión para bloquear (o desbloquear) Editar, Quitar y Añadir de todas las secciones.
+  if (profile && !$("review-phase").hidden) renderReview();
 }
 
 // ---------------------------------------------------------------------------
@@ -376,6 +501,7 @@ function isEditing(section, index) {
 }
 
 function startEdit(section, index) {
+  if (busy) return;
   editing = { section, index };
   renderReview();
 }
@@ -386,6 +512,7 @@ function cancelEdit() {
 }
 
 function removeEntry(section, index) {
+  if (busy) return;
   profile[section].splice(index, 1);
   editing = null;
   renderReview();
@@ -442,8 +569,42 @@ function renderEntryForm(section, index, entry) {
   return form;
 }
 
+function renderChip(section, index, entry) {
+  return h(
+    "li",
+    { class: "chip", title: entry.detail || null },
+    h("span", { class: "chip-title" }, entry.title),
+    entry.detail ? h("span", { class: "chip-detail" }, entry.detail) : null,
+    h(
+      "button",
+      {
+        type: "button",
+        class: "chip-btn",
+        disabled: busy,
+        "aria-label": `Editar ${entry.title}`,
+        title: "Editar",
+        onclick: () => startEdit(section, index),
+      },
+      "✎",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        class: "chip-btn",
+        disabled: busy,
+        "aria-label": `Quitar ${entry.title}`,
+        title: "Quitar",
+        onclick: () => removeEntry(section, index),
+      },
+      "×",
+    ),
+  );
+}
+
 function renderEntry(section, index, entry) {
   if (isEditing(section, index)) return renderEntryForm(section, index, entry);
+  if (CHIP_SECTIONS.has(section)) return renderChip(section, index, entry);
   return h(
     "li",
     { class: "entry" },
@@ -451,8 +612,8 @@ function renderEntry(section, index, entry) {
     h(
       "div",
       { class: "entry-actions" },
-      h("button", { type: "button", class: "btn small", onclick: () => startEdit(section, index) }, "Editar"),
-      h("button", { type: "button", class: "btn small", onclick: () => removeEntry(section, index) }, "Quitar"),
+      h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => startEdit(section, index) }, "Editar"),
+      h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => removeEntry(section, index) }, "Quitar"),
     ),
   );
 }
@@ -466,7 +627,7 @@ function renderReview() {
     const adding = isEditing(key, null);
     const full = entries.length >= LIMITS.entriesPerSection;
 
-    const list = h("ul", { class: "entries" });
+    const list = h("ul", { class: CHIP_SECTIONS.has(key) ? "entries chips" : "entries" });
     entries.forEach((entry, i) => list.append(renderEntry(key, i, entry)));
     if (adding) list.append(renderEntryForm(key, null, { title: "", detail: "" }));
     if (entries.length === 0 && !adding) list.append(h("li", { class: "empty" }, "Sin entradas."));
@@ -484,7 +645,7 @@ function renderReview() {
             {
               type: "button",
               class: "btn small",
-              disabled: full || editing !== null,
+              disabled: busy || full || editing !== null,
               title: full ? `Máximo ${LIMITS.entriesPerSection} entradas` : null,
               onclick: () => startEdit(key, null),
             },
@@ -563,6 +724,7 @@ async function onOfferSubmit(event) {
 // ---------------------------------------------------------------------------
 // Estado inicial del paso 3: botón de inicio visible, sin revisión ni resultado.
 function resetStep3() {
+  lastResult = null;
   threadId = null;
   profile = null;
   editing = null;
@@ -636,27 +798,66 @@ function onCancelReview() {
   resetStep3();
 }
 
+function renderConclusions() {
+  const score = Math.max(0, Math.min(100, Number(lastResult.score) || 0));
+  const requirements = lastResult.requirements ?? [];
+  const count = (key) => requirements.filter((req) => req.status === key).length;
+  const tier = conclusionFor(score);
+
+  $("conclusion-score").textContent = `${score}%`;
+  $("conclusion-box").className = `conclusion ${tier.cls}`;
+  $("conclusion-title").textContent = tier.title;
+  $("conclusion-text").replaceChildren(...tier.text.map((paragraph) => h("p", {}, paragraph)));
+  $("conclusion-tips").replaceChildren(...tier.tips.map((tip) => h("li", {}, tip)));
+  $("conclusion-counts").textContent =
+    `${count("OK")} requisitos cumplidos, ${count("Partial")} parciales y ${count("KO")} sin cubrir, de ${requirements.length}.`;
+}
+
 function renderResult(result) {
+  lastResult = result;
   const score = Math.max(0, Math.min(100, Number(result.score) || 0));
   $("score-value").textContent = `${score}%`;
   $("score-fill").style.width = `${score}%`;
   $("score-meter").setAttribute("aria-valuenow", String(score));
 
+  const requirements = result.requirements ?? [];
+
+  // Resumen: cuántos requisitos hay en cada estado.
+  const summary = $("result-summary");
+  summary.replaceChildren();
+  const counts = Object.keys(STATUS).map((key) => requirements.filter((req) => req.status === key).length);
+  const maxCount = Math.max(...counts, 1);
+  Object.values(STATUS).forEach((status, i) => {
+    // El ancho es proporcional al mayor recuento; el CSS garantiza que el texto siempre cabe.
+    const bar = h("li", { class: `summary-bar ${status.cls}` }, `${status.label}: ${counts[i]}`);
+    bar.style.width = `${(counts[i] / maxCount) * 100}%`;
+    summary.append(bar);
+  });
+
+  // Cada requisito de la oferta frente a lo que dice el CV, en dos paneles.
   const list = $("requirements");
   list.replaceChildren();
-  for (const req of result.requirements ?? []) {
+  for (const req of requirements) {
     const status = STATUS[req.status] ?? { label: String(req.status), cls: "ko" };
     list.append(
       h(
         "li",
-        { class: "requirement" },
+        { class: `requirement ${status.cls}` },
         h(
           "div",
-          { class: "requirement-head" },
-          h("span", { class: "requirement-text" }, req.text),
-          h("span", { class: `badge ${status.cls}` }, status.label),
+          { class: "side offer" },
+          h("span", { class: "side-tag" }, "Oferta"),
+          h("p", { class: "requirement-text" }, req.text),
         ),
-        h("p", { class: "evidence" }, req.evidence ? `Evidencia: ${req.evidence}` : "Sin evidencia en tu perfil."),
+        h(
+          "div",
+          { class: "side cv" },
+          h("span", { class: "side-tag" }, "Tu CV"),
+          h("span", { class: `badge ${status.cls}` }, status.label),
+          req.evidence
+            ? h("blockquote", { class: "evidence" }, req.evidence)
+            : h("p", { class: "evidence none" }, "Nada en tu perfil lo respalda."),
+        ),
       ),
     );
   }
@@ -666,6 +867,16 @@ function onUseExample() {
   $("offer-text").value = EXAMPLE_OFFER;
   updateOfferButton();
   $("offer-text").focus();
+}
+
+function onShowConclusions() {
+  if (!lastResult) return;
+  renderConclusions();
+  showStep(4);
+}
+
+function onBackToResult() {
+  showStep(3);
 }
 
 function onAnotherOffer() {
@@ -731,6 +942,9 @@ function init() {
   $("confirm-btn").addEventListener("click", onConfirm);
   $("cancel-review-btn").addEventListener("click", onCancelReview);
   $("another-btn").addEventListener("click", onAnotherOffer);
+  $("another-btn-2").addEventListener("click", onAnotherOffer);
+  $("conclusions-btn").addEventListener("click", onShowConclusions);
+  $("back-result-btn").addEventListener("click", onBackToResult);
   $("delete-btn").addEventListener("click", onDelete);
   $("logout-btn").addEventListener("click", onLogout);
   updateUploadButton();
