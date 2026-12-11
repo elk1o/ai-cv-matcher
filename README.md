@@ -6,7 +6,7 @@ CV Matcher is a web application that compares a job offer with your CV. You uplo
 
 The backend is built with FastAPI, LangChain, and LangGraph, with Gemini as the model. The frontend is a dependency-free single page served by the same FastAPI app, so the whole project is a single deployment.
 
-This project is in active development. The whole application is protected by an access key. The current version reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). The endpoint that resumes the graph and the matching itself are not implemented yet; see [Project status](#project-status) for what works today and what comes next.
+This project is in active development. The whole application is protected by an access key. The current version reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). The endpoint that resumes the graph exists, but it only returns the confirmed profile for now; the matching itself (`evaluate`, `verify_evidence`, `compute_score`) is not implemented yet; see [Project status](#project-status) for what works today and what comes next.
 
 ## What is included
 
@@ -38,7 +38,8 @@ Step 3  POST /match   LangGraph graph
                               ▼
                       review_human   <- interrupt(): the graph PAUSES here
                       -> returns {thread_id, profile} for manual review
-        planned:      POST /match/{thread_id}/resume -> evaluate -> verify_evidence -> compute_score
+Step 3b POST /match/{thread_id}/resume  -> resumes with the confirmed profile (response PROVISIONAL)
+        planned:      evaluate -> verify_evidence -> compute_score
 ```
 
 Only the CV profile is reviewed by the user; the requirements extracted from the offer are accepted as the model returned them.
@@ -166,7 +167,7 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │   │   ├── auth.py            # POST /auth/login and POST /auth/logout
 │   │   ├── cv.py              # POST /cv
 │   │   ├── offer.py           # POST /offer
-│   │   ├── match.py           # POST /match
+│   │   ├── match.py           # POST /match and POST /match/{thread_id}/resume
 │   │   └── profile.py         # DELETE /profile
 │   └── services/
 │       ├── cv_extraction.py   # file detection and text extraction (no LLM)
@@ -185,7 +186,7 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │   ├── test_offer.py          # /offer
 │   ├── test_nodes.py          # extraction nodes, cleaning, LLM error handling
 │   ├── test_graph.py          # graph wiring, pause at review_human, resume
-│   ├── test_match.py          # POST /match and its HTTP error codes
+│   ├── test_match.py          # POST /match, POST /match/{thread_id}/resume and their HTTP error codes
 │   ├── test_errors.py         # domain exceptions
 │   ├── test_prompts.py        # sanity checks of the system prompts
 │   └── test_schemas.py        # schema validation
@@ -282,7 +283,7 @@ This is the contract defined by the schemas in `app/schemas.py`. Every endpoint 
 | Upload an offer | `POST /offer` | `{"offer": "..."}` | `{"characters": 1234}` |
 | Start the analysis | `POST /match` | none (uses the stored CV and offer) | `{"thread_id": "...", "profile": {...}}`; the graph is paused waiting for the review |
 | Delete the user's data | `DELETE /profile` | none | `204 No Content` |
-| Resume the analysis (planned) | `POST /match/{thread_id}/resume` | `{"profile": {...}}` | `{"score": 72, "requirements": [...]}` |
+| Resume the analysis | `POST /match/{thread_id}/resume` | `{"profile": {...}}` | **Provisional:** `{"profile": {...}}` (the confirmed profile). It will become `{"score": 72, "requirements": [...]}` when the evaluation exists |
 
 A profile has the sections `experience`, `education`, `courses`, `skills`, `languages`, and `achievements`, each a list of up to 50 entries. An entry is `{"title": "...", "detail": "..."}`: `title` is required (1 to 200 characters), `detail` is optional (up to 2000), and surrounding whitespace is stripped.
 
@@ -304,6 +305,10 @@ Error responses (the `detail` message is in Spanish, since the user sees it):
 | `POST /match` | `409` | The CV or the offer has not been uploaded yet |
 | `POST /match` | `502` | The model failed, returned an invalid result, or the offer has no requirements |
 | `POST /match` | `503` | The shared model quota is exhausted, or the model is overloaded |
+| `POST /match/{thread_id}/resume` | `404` | The thread does not exist or is no longer waiting for the review (for example, a second resume of the same thread) |
+| `POST /match/{thread_id}/resume` | `422` | The profile is invalid |
+| `POST /match/{thread_id}/resume` | `502` | The model failed or returned an invalid result |
+| `POST /match/{thread_id}/resume` | `503` | The shared model quota is exhausted, or the model is overloaded |
 
 Texts and profiles are kept in memory under a single anonymous user, so they are lost on restart.
 
@@ -331,6 +336,7 @@ Done:
 - Step 1 and step 2: server-side validation, local text extraction, and in-memory storage, without any LLM call.
 - LangGraph graph with the two extraction nodes running in parallel, error handling for quota and overload, and `POST /match` returning the profile for review.
 - Human review: `review_human` with `interrupt()`, an in-memory checkpointer, the graph compiled once, and a real `thread_id` per analysis.
+- `POST /match/{thread_id}/resume`: resumes the paused graph with the confirmed profile (`404` for an unknown or already finished thread). Its response is provisional.
 - Access control: shared key in an environment variable, login page, signed session cookie, logout, `SESSION_SECRET` separated from the key, limit of failed attempts, and a startup check that refuses to run without the key.
 - Extraction prompts structured in five sections, with prompt-injection guardrails and Spanish output.
 - Frontend with the three steps, character counters, loading indicators, disabled buttons while a request is running, and the profile review screen.
@@ -338,7 +344,7 @@ Done:
 
 Next:
 
-1. The `POST /match/{thread_id}/resume` endpoint (resume the graph with `Command(resume=...)`, `404` for an unknown thread), then `evaluate`, `verify_evidence` (with a retry loop), and `compute_score`.
+1. `evaluate`, `verify_evidence` (with a retry loop), and `compute_score`; the response of `POST /match/{thread_id}/resume` will then become `{score, requirements}`.
 2. Delete the paused runs of the checkpointer when the user deletes their data, and clean up abandoned ones.
 3. Add persistence (an optional, consented "save my profile"), per-user data isolation, per-user access, and a daily usage quota.
 

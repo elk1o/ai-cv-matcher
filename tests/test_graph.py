@@ -7,7 +7,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command  # NEW (review)
 
 from app.graph import builder
-from app.graph.errors import ExtractionError, ModelQuotaError
+from app.graph.errors import ExtractionError, ModelQuotaError, ThreadNotFoundError
 from app.graph.state import MatchState
 from app.schemas import MatchInitialResponse, Profile, ProfileEntry, Requirement
 
@@ -122,6 +122,49 @@ def test_threads_are_independent(use_fake_nodes):
     edited = Profile(skills=[ProfileEntry(title="Rust")]).model_dump()
     builder._graph.invoke(Command(resume=edited), config_of(first))
     assert builder._graph.get_state(config_of(second)).next == ("review_human",)  # still waiting
+
+
+def test_resume_graph_applies_the_edited_profile(use_fake_nodes):
+    use_fake_nodes()
+    thread_id = builder.build_graph("cv", "oferta").thread_id
+    edited = Profile(skills=[ProfileEntry(title="Rust")])
+    result = builder.resume_graph(thread_id, edited)
+    assert [e.title for e in result.profile.skills] == ["Rust"]
+
+
+def test_resume_graph_does_not_repeat_the_extraction(use_fake_nodes):
+    calls = use_fake_nodes()
+    thread_id = builder.build_graph("cv", "oferta").thread_id
+    builder.resume_graph(thread_id, Profile())
+    assert len(calls) == 2
+
+
+def test_resume_graph_unknown_thread_raises(use_fake_nodes):
+    use_fake_nodes()
+    with pytest.raises(ThreadNotFoundError):
+        builder.resume_graph("no-existe", Profile())
+
+
+def test_resume_graph_second_resume_raises_and_does_not_run_again(use_fake_nodes):
+    use_fake_nodes()
+    thread_id = builder.build_graph("cv", "oferta").thread_id
+    builder.resume_graph(thread_id, Profile(skills=[ProfileEntry(title="Rust")]))
+    with pytest.raises(ThreadNotFoundError):
+        builder.resume_graph(thread_id, Profile(skills=[ProfileEntry(title="Go")]))
+    final = builder._graph.get_state(config_of(thread_id)).values
+    assert [e.title for e in final["profile"].skills] == ["Rust"]  # the second one did not apply
+
+
+def test_checkpointer_registers_our_types_so_it_does_not_warn(use_fake_nodes, caplog):
+    # langgraph warns (and will block in a future version) when it deserializes an
+    # unregistered type from a checkpoint. It warns once per type, so reset that memory.
+    from langgraph.checkpoint.serde import jsonplus
+
+    jsonplus._warned_unregistered_types.clear()
+    use_fake_nodes()
+    thread_id = builder.build_graph("cv", "oferta").thread_id
+    builder.resume_graph(thread_id, Profile())
+    assert "unregistered type" not in caplog.text
 
 
 def test_state_log_merges_entries_written_by_parallel_nodes():
