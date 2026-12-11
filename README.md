@@ -6,7 +6,7 @@ CV Matcher is a web application that compares a job offer with your CV. You uplo
 
 The backend is built with FastAPI, LangChain, and LangGraph, with Gemini as the model. The frontend is a dependency-free single page served by the same FastAPI app, so the whole project is a single deployment.
 
-This project is in active development. The whole application is protected by an access key. The current version reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). The endpoint that resumes the graph and the matching itself are not implemented yet; see [Project status](#project-status) for what works today and what comes next.
+This project is in active development. The whole application is protected by an access key. The current version reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). The endpoint that resumes the graph exists, but it only returns the confirmed profile for now; the matching itself (`evaluate`, `verify_evidence`, `compute_score`) is not implemented yet; see [Project status](#project-status) for what works today and what comes next.
 
 ## What is included
 
@@ -38,7 +38,8 @@ Step 3  POST /match   LangGraph graph
                               ▼
                       review_human   <- interrupt(): the graph PAUSES here
                       -> returns {thread_id, profile} for manual review
-        planned:      POST /match/{thread_id}/resume -> evaluate -> verify_evidence -> compute_score
+Step 3b POST /match/{thread_id}/resume  -> resumes with the confirmed profile (response PROVISIONAL)
+        planned:      evaluate -> verify_evidence -> compute_score
 ```
 
 Only the CV profile is reviewed by the user; the requirements extracted from the offer are accepted as the model returned them.
@@ -67,7 +68,7 @@ The graph lives in `app/graph/`:
 |---|---|
 | `state.py` | `MatchState`, the shared state. `log` uses a reducer so parallel nodes can both write to it. |
 | `nodes.py` | The nodes (`extract_profile`, `extract_offer`, `review_human`), the draft schemas sent to the model, the cleaning functions, and the LLM call. |
-| `builder.py` | Compiles the graph once, with an in-memory checkpointer, and starts a run for each analysis. |
+| `builder.py` | Compiles the graph once, with an in-memory checkpointer, starts a run for each analysis (`build_graph`) and resumes a paused one (`resume_graph`). |
 | `errors.py` | Domain exceptions and their user-facing messages (in Spanish). |
 
 How the extraction nodes work:
@@ -95,6 +96,8 @@ The graph does not finish after the extraction: it stops at `review_human` so th
 - **One `thread_id` per analysis** (`uuid4`). It identifies the paused run, so two users analysing at the same time do not interfere.
 - **`review_human` does nothing else.** When the graph resumes, the node runs again from its first line, so it contains no LLM call that would be repeated. The profile sent back by the user is validated as a `Profile` before replacing the one the model produced.
 - **The extraction is not repeated on resume**: only the interrupted node runs again.
+- **Resuming** (`POST /match/{thread_id}/resume`, `resume_graph` in `builder.py`). Before resuming, it checks with `get_state` that the thread exists and is paused at `review_human`; otherwise it raises `ThreadNotFoundError` (`404`). A second resume of the same thread (a double click) therefore gets `404` and does not run again. Threads never expire by time: they live in memory until the server restarts. The response is provisional (the confirmed profile) until the evaluation exists.
+- **The checkpointer registers our types.** `MemorySaver` uses a `JsonPlusSerializer` with `allowed_msgpack_modules` listing `app.schemas.Profile` and `app.schemas.Requirement`. Without it, langgraph warns when reading them from a checkpoint and will block them in a future version. Any new type stored in the state must be added to `_ALLOWED_MSGPACK_MODULES` in `builder.py`.
 - **Both extraction branches must finish first.** `review_human` is joined to both (`add_edge(["extract_profile", "extract_offer"], "review_human")`); two separate edges would run it twice.
 
 Resuming the graph (`Command(resume=...)` from an endpoint) is not implemented yet: the tests resume it directly. See [Project status](#project-status).
@@ -166,7 +169,7 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │   │   ├── auth.py            # POST /auth/login and POST /auth/logout
 │   │   ├── cv.py              # POST /cv
 │   │   ├── offer.py           # POST /offer
-│   │   ├── match.py           # POST /match
+│   │   ├── match.py           # POST /match and POST /match/{thread_id}/resume
 │   │   └── profile.py         # DELETE /profile
 │   └── services/
 │       ├── cv_extraction.py   # file detection and text extraction (no LLM)
@@ -185,7 +188,7 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │   ├── test_offer.py          # /offer
 │   ├── test_nodes.py          # extraction nodes, cleaning, LLM error handling
 │   ├── test_graph.py          # graph wiring, pause at review_human, resume
-│   ├── test_match.py          # POST /match and its HTTP error codes
+│   ├── test_match.py          # POST /match, POST /match/{thread_id}/resume and their HTTP error codes
 │   ├── test_errors.py         # domain exceptions
 │   ├── test_prompts.py        # sanity checks of the system prompts
 │   └── test_schemas.py        # schema validation
@@ -259,10 +262,10 @@ The tests are deterministic, need no network or API key, and consume no quota:
 
 - CV tests build PDF and DOCX files in memory.
 - Node tests replace `ChatGoogleGenerativeAI` with a fake model, so the real prompt template and the real error handling run. They cover the cleaning functions, the retries and timeout passed to the client, the translation of a rate limit (429) into `ModelQuotaError`, of a provider error into `ModelUnavailableError`, and of anything else into `ExtractionError`.
-- Graph tests replace the extraction nodes with fakes (and compile a fresh graph for each test) to check the wiring, that both branches run with their own text, that the graph pauses at `review_human` with a real `thread_id`, that resuming applies the profile edited by the user without calling the model again, that an invalid profile is rejected, that threads are independent, and that errors reach the router unchanged.
+- Graph tests replace the extraction nodes with fakes (and compile a fresh graph for each test) to check the wiring, that both branches run with their own text, that the graph pauses at `review_human` with a real `thread_id`, that resuming applies the profile edited by the user without calling the model again, that an unknown or already resumed thread raises `ThreadNotFoundError`, that an invalid profile is rejected, that threads are independent, that the checkpointer does not warn about unregistered types, and that errors reach the router unchanged.
 - Access tests check what is blocked and what is public, the cookie flags, forged and expired cookies, the secret rotation, the limit of failed attempts, that the application answers `503` without `ACCESS_KEY`, and (in a separate process) that it refuses to start without it.
 - `tests/conftest.py` sets `ACCESS_KEY` and `SESSION_SECRET` before the app is imported and gives every test client a valid session, so the other tests do not need to log in; the access tests remove it.
-- Router tests replace the graph and check the preconditions (`409` when a step is missing) and every error code.
+- Router tests replace the graph and check the preconditions (`409` when a step is missing) and every error code, including `POST /match/{thread_id}/resume` (`200`, `404`, `422`, `502`, `503`, `401` without a session). One test runs the real graph with fake extraction nodes: `POST /match`, then resume, then a second resume (`404`).
 - Prompt tests catch stray curly braces (which LangChain would read as template variables) and leftover tags that contradict the human message.
 - Step 1 and step 2 tests check that the LLM is never called.
 
@@ -282,7 +285,7 @@ This is the contract defined by the schemas in `app/schemas.py`. Every endpoint 
 | Upload an offer | `POST /offer` | `{"offer": "..."}` | `{"characters": 1234}` |
 | Start the analysis | `POST /match` | none (uses the stored CV and offer) | `{"thread_id": "...", "profile": {...}}`; the graph is paused waiting for the review |
 | Delete the user's data | `DELETE /profile` | none | `204 No Content` |
-| Resume the analysis (planned) | `POST /match/{thread_id}/resume` | `{"profile": {...}}` | `{"score": 72, "requirements": [...]}` |
+| Resume the analysis | `POST /match/{thread_id}/resume` | `{"profile": {...}}` | **Provisional:** `{"profile": {...}}` (the confirmed profile). It will become `{"score": 72, "requirements": [...]}` when the evaluation exists |
 
 A profile has the sections `experience`, `education`, `courses`, `skills`, `languages`, and `achievements`, each a list of up to 50 entries. An entry is `{"title": "...", "detail": "..."}`: `title` is required (1 to 200 characters), `detail` is optional (up to 2000), and surrounding whitespace is stripped.
 
@@ -304,6 +307,10 @@ Error responses (the `detail` message is in Spanish, since the user sees it):
 | `POST /match` | `409` | The CV or the offer has not been uploaded yet |
 | `POST /match` | `502` | The model failed, returned an invalid result, or the offer has no requirements |
 | `POST /match` | `503` | The shared model quota is exhausted, or the model is overloaded |
+| `POST /match/{thread_id}/resume` | `404` | The thread does not exist or is no longer waiting for the review (for example, a second resume of the same thread) |
+| `POST /match/{thread_id}/resume` | `422` | The profile is invalid |
+| `POST /match/{thread_id}/resume` | `502` | The model failed or returned an invalid result |
+| `POST /match/{thread_id}/resume` | `503` | The shared model quota is exhausted, or the model is overloaded |
 
 Texts and profiles are kept in memory under a single anonymous user, so they are lost on restart.
 
@@ -331,6 +338,7 @@ Done:
 - Step 1 and step 2: server-side validation, local text extraction, and in-memory storage, without any LLM call.
 - LangGraph graph with the two extraction nodes running in parallel, error handling for quota and overload, and `POST /match` returning the profile for review.
 - Human review: `review_human` with `interrupt()`, an in-memory checkpointer, the graph compiled once, and a real `thread_id` per analysis.
+- `POST /match/{thread_id}/resume`: resumes the paused graph with the confirmed profile (`404` for an unknown or already finished thread). Its response is provisional.
 - Access control: shared key in an environment variable, login page, signed session cookie, logout, `SESSION_SECRET` separated from the key, limit of failed attempts, and a startup check that refuses to run without the key.
 - Extraction prompts structured in five sections, with prompt-injection guardrails and Spanish output.
 - Frontend with the three steps, character counters, loading indicators, disabled buttons while a request is running, and the profile review screen.
@@ -338,7 +346,7 @@ Done:
 
 Next:
 
-1. The `POST /match/{thread_id}/resume` endpoint (resume the graph with `Command(resume=...)`, `404` for an unknown thread), then `evaluate`, `verify_evidence` (with a retry loop), and `compute_score`.
+1. `evaluate`, `verify_evidence` (with a retry loop), and `compute_score`; the response of `POST /match/{thread_id}/resume` will then become `{score, requirements}`.
 2. Delete the paused runs of the checkpointer when the user deletes their data, and clean up abandoned ones.
 3. Add persistence (an optional, consented "save my profile"), per-user data isolation, per-user access, and a daily usage quota.
 
