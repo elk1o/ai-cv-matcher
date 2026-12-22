@@ -1,0 +1,66 @@
+[
+  {
+    "max": 25,
+    "cls": "low",
+    "title": "Un punto de partida muy distinto",
+    "text": [
+      "Esta oferta pide un perfil bastante alejado del que tienes hoy, y saberlo ya es una buena noticia: te ahorra tiempo y te permite enfocar tu energía donde más rinde. Que una oferta no encaje no dice nada malo de ti; solo indica que ahora mismo hay otras donde tu trayectoria brillaría más.",
+      "Quizá lo más sensato sea buscar ofertas más cercanas a tu experiencia. Aun así, no descartes esta del todo: puede servirte como mapa de hacia dónde podrías crecer si ese es el camino que te atrae.",
+      "Y mira lo que sí hay: los requisitos que cumples, aunque sean pocos, son la base sobre la que construir. Cada conocimiento o experiencia que ya tienes es un punto de apoyo para llegar más lejos."
+    ],
+    "tips": [
+      "Busca ofertas con requisitos más cercanos a lo que ya haces y vuelve a pasarlas por el análisis.",
+      "Guarda esta oferta como referencia y anota qué conocimientos o experiencias se repiten en puestos como este.",
+      "Si el puesto te atrae de verdad, elige uno o dos requisitos y empieza a trabajarlos con formación, práctica o voluntariado.",
+      "Revisa si tu CV recoge todo lo que sabes hacer: a veces tu perfil es mejor que lo que dice el papel."
+    ]
+  },
+  {
+    "max": 50,
+    "cls": "mid-low",
+    "title": "Tienes una base sobre la que construir",
+    "text": [
+      "Cumples una parte importante de lo que piden, y eso demuestra que vas en buena dirección. Todavía hay huecos, pero estás más cerca de lo que parece: muchos requisitos se pueden cerrar con un poco de formación o con experiencia bien elegida.",
+      "Los requisitos marcados como parciales son tu mejor oportunidad: ya tienes parte del camino hecho y suelen ser los más fáciles de reforzar. Empezar por ellos es la forma más rápida de acercarte a lo que piden.",
+      "Si esta oferta te entusiasma, puedes presentarte destacando lo que sí encaja y mostrando ganas de aprender el resto. Si no, hay otras ofertas más afines donde tu perfil sería un candidato mucho más fuerte."
+    ],
+    "tips": [
+      "Empieza por los requisitos parciales: son los que más puntos pueden ganar con menos esfuerzo.",
+      "Busca una forma de practicar lo que te falta: un curso, una colaboración, un trabajo temporal o una tarea nueva en tu puesto actual.",
+      "Si decides presentarte, abre tu carta con lo que sí cumples y explica cómo cubrirás lo demás.",
+      "Compara con otras ofertas parecidas: quizá encuentres una donde tu perfil encaje todavía mejor."
+    ]
+  },
+  {
+    "max": 75,
+    "cls": "mid-high",
+    "title": "Buen encaje con la oferta",
+    "text": [
+      "Tu perfil encaja bien con lo que buscan: cubres buena parte de los requisitos y tienes argumentos reales para presentarte. Con este resultado, tiene todo el sentido que des el paso y te postules.",
+      "Lo que te falta es perfectamente abordable y, en muchos procesos de selección, no es un obstáculo: muchas empresas valoran más la capacidad de aprender y las ganas que tenerlo todo ya dominado.",
+      "Ahora el objetivo es que quien lea tu CV vea tus puntos fuertes sin esfuerzo, y que llegues a la entrevista sabiendo cómo hablar tanto de lo que dominas como de lo que estás aprendiendo."
+    ],
+    "tips": [
+      "Adapta tu CV a esta oferta: pon arriba la experiencia y las habilidades que más coinciden con los requisitos.",
+      "Prepara un ejemplo concreto (qué hiciste, cómo y con qué resultado) para cada requisito que cumples.",
+      "Piensa cómo explicarás los requisitos parciales: lo que ya sabes, lo que te falta y cómo lo aprenderías.",
+      "Infórmate sobre la empresa y el puesto; llegar a la entrevista con buenas preguntas suma mucho."
+    ]
+  },
+  {
+    "max": 100,
+    "cls": "high",
+    "title": "Un encaje excelente",
+    "text": [
+      "Enhorabuena: tu perfil encaja muy bien con lo que piden. Es una oportunidad para presentarte con confianza, porque tienes evidencias reales de tu experiencia para la mayoría de los requisitos de la oferta.",
+      "Con un encaje así, lo que marcará la diferencia es la forma de contarlo: que tu CV deje claros tus logros de un vistazo y que en la entrevista puedas apoyarte en ejemplos concretos y recientes.",
+      "Si te falta algún requisito, no lo escondas ni te frenes por ello: plantéalo con naturalidad, porque la base que aportas es muy sólida y se nota."
+    ],
+    "tips": [
+      "No lo dejes para mañana: las ofertas con buen encaje suelen recibir muchas candidaturas.",
+      "Revisa que tu CV muestre las evidencias de cada requisito, con datos y resultados cuando puedas.",
+      "Prepara dos o tres historias breves de tu experiencia que ilustren lo que más pide la oferta.",
+      "Piensa también qué quieres tú del puesto: un buen encaje también debe ser un puesto que te guste."
+    ]
+  }
+]

@@ -147,7 +147,7 @@ def test_extract_text_rejects_zip_bomb(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# NEW (review): POST /cv (step 1: validate, store the text, NO LLM call)
+# POST /cv (step 1: validate, store the text, NO LLM call)
 # ---------------------------------------------------------------------------
 def test_upload_cv_stores_text_and_returns_length():
     response = post_cv(make_pdf("Python developer"))
@@ -194,7 +194,7 @@ def test_upload_cv_replaces_previous_cv():
 
 
 # ---------------------------------------------------------------------------
-# NEW (review): DELETE /profile (now also removes the raw texts)
+# DELETE /profile (now also removes the raw texts)
 # ---------------------------------------------------------------------------
 def test_delete_profile_removes_everything():
     post_cv(make_pdf("Python developer"))

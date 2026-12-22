@@ -15,3 +15,12 @@ class ThreadNotFoundError(Exception):
     """The thread does not exist or is no longer waiting for the profile review."""
 
 THREAD_NOT_FOUND_MESSAGE = "La revisión ha caducado. Vuelve a iniciar el análisis."
+
+ANALYSIS_NOT_FOUND_MESSAGE = (
+    "El análisis ya no está disponible. Vuelve a iniciarlo para generar el informe."
+)
+
+class AnalysisNotFinishedError(Exception):
+    """The thread exists but has no result yet."""
+
+ANALYSIS_NOT_FINISHED_MESSAGE = "El análisis todavía no ha terminado."

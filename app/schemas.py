@@ -1,3 +1,4 @@
+import datetime
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -43,3 +44,6 @@ class UploadResponse(BaseModel):
 class MatchInitialResponse(BaseModel):
     thread_id: str
     profile: Profile
+
+class ReportRequest(BaseModel):
+    date: datetime.date
