@@ -70,95 +70,25 @@ const SECTIONS = [
 // Secciones que se muestran como "globitos" en lugar de una tarjeta por entrada (suelen ser muchas).
 const CHIP_SECTIONS = new Set(["skills"]);
 
-// Paso 4: un texto según el tramo de la puntuación. Tono siempre positivo: cada tramo destaca
-// lo que sí aporta el resultado. `max` es el límite superior (incluido) de cada tramo.
-const CONCLUSIONS = [
-  {
-    max: 25,
-    cls: "low",
-    title: "Un punto de partida muy distinto",
-    text: [
-      "Esta oferta pide un perfil bastante alejado del que tienes hoy, y saberlo ya es una buena noticia: " +
-        "te ahorra tiempo y te permite enfocar tu energía donde más rinde. Que una oferta no encaje no dice " +
-        "nada malo de ti; solo indica que ahora mismo hay otras donde tu trayectoria brillaría más.",
-      "Quizá lo más sensato sea buscar ofertas más cercanas a tu experiencia. Aun así, no descartes esta " +
-        "del todo: puede servirte como mapa de hacia dónde podrías crecer si ese es el camino que te atrae.",
-      "Y mira lo que sí hay: los requisitos que cumples, aunque sean pocos, son la base sobre la que " +
-        "construir. Cada conocimiento o experiencia que ya tienes es un punto de apoyo para llegar más lejos.",
-    ],
-    tips: [
-      "Busca ofertas con requisitos más cercanos a lo que ya haces y vuelve a pasarlas por el análisis.",
-      "Guarda esta oferta como referencia y anota qué conocimientos o experiencias se repiten en puestos como este.",
-      "Si el puesto te atrae de verdad, elige uno o dos requisitos y empieza a trabajarlos con formación, práctica o voluntariado.",
-      "Revisa si tu CV recoge todo lo que sabes hacer: a veces tu perfil es mejor que lo que dice el papel.",
-    ],
-  },
-  {
-    max: 50,
-    cls: "mid-low",
-    title: "Tienes una base sobre la que construir",
-    text: [
-      "Cumples una parte importante de lo que piden, y eso demuestra que vas en buena dirección. Todavía " +
-        "hay huecos, pero estás más cerca de lo que parece: muchos requisitos se pueden cerrar con un poco " +
-        "de formación o con experiencia bien elegida.",
-      "Los requisitos marcados como parciales son tu mejor oportunidad: ya tienes parte del camino hecho " +
-        "y suelen ser los más fáciles de reforzar. Empezar por ellos es la forma más rápida de acercarte a lo que piden.",
-      "Si esta oferta te entusiasma, puedes presentarte destacando lo que sí encaja y mostrando ganas de " +
-        "aprender el resto. Si no, hay otras ofertas más afines donde tu perfil sería un candidato mucho más fuerte.",
-    ],
-    tips: [
-      "Empieza por los requisitos parciales: son los que más puntos pueden ganar con menos esfuerzo.",
-      "Busca una forma de practicar lo que te falta: un curso, una colaboración, un trabajo temporal o una tarea nueva en tu puesto actual.",
-      "Si decides presentarte, abre tu carta con lo que sí cumples y explica cómo cubrirás lo demás.",
-      "Compara con otras ofertas parecidas: quizá encuentres una donde tu perfil encaje todavía mejor.",
-    ],
-  },
-  {
-    max: 75,
-    cls: "mid-high",
-    title: "Buen encaje con la oferta",
-    text: [
-      "Tu perfil encaja bien con lo que buscan: cubres buena parte de los requisitos y tienes argumentos " +
-        "reales para presentarte. Con este resultado, tiene todo el sentido que des el paso y te postules.",
-      "Lo que te falta es perfectamente abordable y, en muchos procesos de selección, no es un obstáculo: " +
-        "muchas empresas valoran más la capacidad de aprender y las ganas que tenerlo todo ya dominado.",
-      "Ahora el objetivo es que quien lea tu CV vea tus puntos fuertes sin esfuerzo, y que llegues a la " +
-        "entrevista sabiendo cómo hablar tanto de lo que dominas como de lo que estás aprendiendo.",
-    ],
-    tips: [
-      "Adapta tu CV a esta oferta: pon arriba la experiencia y las habilidades que más coinciden con los requisitos.",
-      "Prepara un ejemplo concreto (qué hiciste, cómo y con qué resultado) para cada requisito que cumples.",
-      "Piensa cómo explicarás los requisitos parciales: lo que ya sabes, lo que te falta y cómo lo aprenderías.",
-      "Infórmate sobre la empresa y el puesto; llegar a la entrevista con buenas preguntas suma mucho.",
-    ],
-  },
-  {
-    max: 100,
-    cls: "high",
-    title: "Un encaje excelente",
-    text: [
-      "Enhorabuena: tu perfil encaja muy bien con lo que piden. Es una oportunidad para presentarte con " +
-        "confianza, porque tienes evidencias reales de tu experiencia para la mayoría de los requisitos de la oferta.",
-      "Con un encaje así, lo que marcará la diferencia es la forma de contarlo: que tu CV deje claros tus " +
-        "logros de un vistazo y que en la entrevista puedas apoyarte en ejemplos concretos y recientes.",
-      "Si te falta algún requisito, no lo escondas ni te frenes por ello: plantéalo con naturalidad, " +
-        "porque la base que aportas es muy sólida y se nota.",
-    ],
-    tips: [
-      "No lo dejes para mañana: las ofertas con buen encaje suelen recibir muchas candidaturas.",
-      "Revisa que tu CV muestre las evidencias de cada requisito, con datos y resultados cuando puedas.",
-      "Prepara dos o tres historias breves de tu experiencia que ilustren lo que más pide la oferta.",
-      "Piensa también qué quieres tú del puesto: un buen encaje también debe ser un puesto que te guste.",
-    ],
-  },
-];
+// paso 4, un texto según el tramo de la puntuación. Vive en scoring.json, que
+// también lee el backend para el informe: es la única fuente. `max` es el límite superior (incluido).
+let conclusions = null;
+
+async function loadConclusions() {
+  conclusions ??= await request("/scoring.json"); // si falla no se guarda: se reintenta
+  return conclusions;
+}
 
 function conclusionFor(score) {
-  return CONCLUSIONS.find((tier) => score <= tier.max) ?? CONCLUSIONS.at(-1);
+  return conclusions.find((tier) => score <= tier.max) ?? conclusions.at(-1);
 }
 
 // Resultado del último análisis, para el paso 4 (solo vive en el navegador).
 let lastResult = null;
+
+// informe en PDF. Solo en memoria del navegador: contiene datos del CV.
+let reportThreadId = null; // ejecución terminada de la que se puede pedir el informe
+let reportBlob = null;     // informe ya generado (un File, que conserva su nombre)
 
 // Claves = los valores de OfferRequirement.status del backend.
 const STATUS = {
@@ -219,6 +149,10 @@ function setBusy(value) {
   $("back-cv-btn").disabled = value;
   $("back-offer-btn").disabled = value;
   $("delete-btn").disabled = value;
+  // mientras se genera el informe no se puede salir del paso 4 ni pedirlo otra vez.
+  $("download-report-btn").disabled = value;
+  $("back-result-btn").disabled = value;
+  $("another-btn-2").disabled = value;
   // Evita cambiar el archivo o la oferta mientras la petición está en curso.
   $("cv-file").disabled = value;
   $("consent").disabled = value;
@@ -291,7 +225,7 @@ function httpError(message, status) {
 }
 
 async function request(path, options = {}) {
-  const { timeoutMs = 30_000, ...fetchOptions } = options;
+  const { timeoutMs = 30_000, asBlob = false, ...fetchOptions } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -307,7 +241,7 @@ async function request(path, options = {}) {
     clearTimeout(timer);
   }
 
-  // NEW (review): the session expired (or there is none) -> go to the access screen.
+  // the session expired (or there is none) -> go to the access screen.
   if (res.status === 401) {
     window.location.href = "/login.html";
     throw httpError("Tu sesión ha caducado. Vuelve a introducir la clave.", 401);
@@ -331,7 +265,14 @@ async function request(path, options = {}) {
     else if (res.status >= 500) msg = "Error del servidor. Inténtalo de nuevo en un momento.";
     throw httpError(msg, res.status);
   }
-  return res.status === 204 ? null : res.json();
+  if (res.status === 204) return null;
+  if (!asBlob) return res.json();
+  // la descarga puede cortarse a medias.
+  try {
+    return await res.blob();
+  } catch {
+    throw new Error("No se ha podido descargar el archivo. Inténtalo de nuevo.");
+  }
 }
 
 const api = {
@@ -368,12 +309,22 @@ const api = {
     });
   },
 
+  // informe en PDF de una ejecución terminada. `date` es la fecha local AAAA-MM-DD.
+  async createReport(id, date) {
+    return request(`/match/${encodeURIComponent(id)}/report`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ date }),
+      asBlob: true,
+    });
+  },
+
   // Borra el CV, la oferta y el perfil del usuario.
   async deleteProfile() {
     return request("/profile", { method: "DELETE" });
   },
 
-  // NEW (review): cierra la sesión (el servidor borra la cookie).
+  // cierra la sesión (el servidor borra la cookie).
   async logout() {
     return request("/auth/logout", { method: "POST" });
   },
@@ -725,6 +676,8 @@ async function onOfferSubmit(event) {
 // Estado inicial del paso 3: botón de inicio visible, sin revisión ni resultado.
 function resetStep3() {
   lastResult = null;
+  reportThreadId = null; // un resultado descartado se lleva su informe
+  reportBlob = null;
   threadId = null;
   profile = null;
   editing = null;
@@ -773,6 +726,8 @@ async function onConfirm() {
     renderResult(result);
     $("review-phase").hidden = true;
     $("result").hidden = false;
+    reportThreadId = threadId; // el informe se pide sobre esta ejecución
+    reportBlob = null;
     threadId = null; // la ejecución ha terminado
     profile = null;  // sin perfil, "Confirmar" queda bloqueado hasta la próxima revisión
   } catch (err) {
@@ -869,14 +824,66 @@ function onUseExample() {
   $("offer-text").focus();
 }
 
-function onShowConclusions() {
+async function onShowConclusions() {
   if (!lastResult) return;
+  clearMessage();
+  try {
+    await loadConclusions();
+  } catch (err) {
+    showMessage(err.message, true);
+    return;
+  }
+  if (!lastResult) return; // se descartó el resultado mientras se cargaban los textos
   renderConclusions();
   showStep(4);
 }
 
 function onBackToResult() {
+  clearMessage();
   showStep(3);
+}
+
+// ---------------------------------------------------------------------------
+// informe en PDF (paso 4)
+// ---------------------------------------------------------------------------
+function todayLocal() {
+  const now = new Date();
+  const two = (n) => String(n).padStart(2, "0");
+  // No se usa toISOString(): da la fecha en UTC, que de noche puede ser otro día.
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+function saveFile(file) {
+  const url = URL.createObjectURL(file);
+  const link = h("a", { href: url, download: file.name });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000); // margen para que empiece la descarga
+}
+
+// Si el informe ya existe se vuelve a descargar; si no, se genera.
+async function onDownloadReport() {
+  if (busy || !reportThreadId) return;
+  clearMessage();
+  if (reportBlob) {
+    saveFile(reportBlob);
+    return;
+  }
+  setBusy(true); // se bloquea en el mismo instante de la pulsación
+  $("download-report-btn").textContent = "Generando informe…";
+  try {
+    const date = todayLocal();
+    const blob = await api.createReport(reportThreadId, date);
+    reportBlob = new File([blob], `informe-compatibilidad-${date}.pdf`, { type: "application/pdf" });
+    saveFile(reportBlob);
+  } catch (err) {
+    showMessage(err.message, true);
+    $("message").scrollIntoView({ block: "nearest" }); // el mensaje está arriba y el botón abajo
+  } finally {
+    $("download-report-btn").textContent = "Descargar informe (PDF)";
+    setBusy(false);
+  }
 }
 
 function onAnotherOffer() {
@@ -945,6 +952,7 @@ function init() {
   $("another-btn-2").addEventListener("click", onAnotherOffer);
   $("conclusions-btn").addEventListener("click", onShowConclusions);
   $("back-result-btn").addEventListener("click", onBackToResult);
+  $("download-report-btn").addEventListener("click", onDownloadReport);
   $("delete-btn").addEventListener("click", onDelete);
   $("logout-btn").addEventListener("click", onLogout);
   updateUploadButton();

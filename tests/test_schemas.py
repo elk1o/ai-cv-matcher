@@ -9,9 +9,9 @@ from app.schemas import (
     OfferRequest,
     OfferRequirement,
     OfferResponse,
-    Requirement,  # NEW (review)
-    UploadResponse,  # NEW (review)
-    MatchInitialResponse,  # NEW (review)
+    Requirement,
+    UploadResponse,
+    MatchInitialResponse,
 )
 
 ###############################
@@ -185,7 +185,7 @@ def test_offer_request_rejects_whitespace_only_offer():
 def test_offer_requirement_rejects_invalid_status(status):
     print(f"Offer requirement status: {status}")
     with pytest.raises(ValidationError, match='status'):
-        OfferRequirement(text="x", status=status)  # NEW (review): text added so only status can fail
+        OfferRequirement(text="x", status=status)  # text added so only status can fail
 
 @pytest.mark.parametrize("status", ["OK", "Partial", "KO"])
 def test_offer_requirement_accepts_valid_statuses(status):
@@ -225,7 +225,7 @@ def test_offer_response_rejects_invalid_requirement_status():
         OfferResponse(**data)
 
 ###############################
-# Requirement (extracted from the offer)  # NEW (review)
+# Requirement (extracted from the offer)
 ###############################
 
 @pytest.mark.parametrize("length, valid", [(0, False), (1, True), (300, True), (301, False)])
@@ -241,7 +241,7 @@ def test_requirement_mandatory_is_required():
         Requirement(text="Python")
 
 ###############################
-# UploadResponse (POST /cv and POST /offer)  # NEW (review)
+# UploadResponse (POST /cv and POST /offer)
 ###############################
 
 def test_upload_response_requires_characters():
@@ -250,7 +250,7 @@ def test_upload_response_requires_characters():
         UploadResponse()
 
 ###############################
-# MatchInitialResponse (POST /match)  # NEW (review)
+# MatchInitialResponse (POST /match)
 ###############################
 
 def test_match_initial_response_builds_from_nested_dict():

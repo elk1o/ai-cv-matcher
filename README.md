@@ -6,7 +6,7 @@ CV Matcher is a web application that compares a job offer with your CV. You uplo
 
 The backend is built with FastAPI, LangChain, and LangGraph, with Gemini as the model. The frontend is a dependency-free web app (plain HTML, CSS and JavaScript) served by the same FastAPI app, so the whole project is a single deployment.
 
-The whole application is protected by an access key. The current version works end to end: it reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). After the review, the graph compares the profile with each requirement of the offer (`evaluate`, one LLM call), checks in code that every quoted evidence really appears in the profile (`verify_evidence`, with a bounded retry loop), and computes the score in code (`compute_score`). The interface then shows the score, each requirement next to the part of the CV that supports it, and a closing text chosen by score range. See [Project status](#project-status) for what works today and what comes next.
+The whole application is protected by an access key, so that strangers who find the URL cannot use up the shared LLM quota. The current version works end to end: it reads a PDF or DOCX CV, stores the text of the CV and of the offer, and runs a multi-agent LangGraph graph that extracts a structured profile from the CV and the requirements from the offer in parallel, and then pauses so the user can review the profile (human in the loop). After the review, the graph compares the profile with each requirement of the offer (`evaluate`, one LLM call), checks in code that every quoted evidence really appears in the profile (`verify_evidence`, with a bounded retry loop), and computes the score in code (`compute_score`). The interface then shows the score, each requirement next to the part of the CV that supports it, and a closing text chosen by score range, and lets you download all of it as a PDF report. See [Project status](#project-status) for what works today and what comes next.
 
 ## What is included
 
@@ -17,10 +17,11 @@ The whole application is protected by an access key. The current version works e
 - **Step 2, offer upload** (`POST /offer`): the pasted text is validated, stripped, and stored in memory. **No LLM is called in this step either.**
 - **Step 3, analysis** (`POST /match`): a LangGraph graph runs two LLM extractions in parallel (the profile from the CV, the requirements from the offer), then **pauses at a human review node** (`interrupt()` with a checkpointer) and returns the profile and a `thread_id` so the user can review it.
 - **Step 3b, result** (`POST /match/{thread_id}/resume`): resumes the paused graph with the profile confirmed by the user, runs `evaluate` (the only node that reasons about the match), `verify_evidence` and `compute_score` (both in code), and returns `{score, requirements}`.
+- **PDF report** (`POST /match/{thread_id}/report`): the comparison (score, bars and one card per requirement), the conclusions, and the offer and confirmed profile, built from the finished analysis, with the look of the web app. No LLM call, and the report is not stored on the server. See [PDF report](#pdf-report).
 - **Data deletion** (`DELETE /profile`): removes the stored profile and the raw CV and offer texts.
 - Three prompts in `app/prompts.py` (CV extraction, offer extraction and evaluation), structured in five sections (role, context, exact task, constraints with guardrails, output format).
 - A pytest suite in `tests/` (CV files, extraction and evaluation nodes, graph wiring, the human-review pause and the retry loop, endpoints, access control, errors, prompts, and schemas) and a GitHub Actions workflow that runs it on every push and pull request. The tests never call the LLM.
-- A four-step frontend written in plain HTML, CSS and JavaScript, connected to the backend (see [Frontend](#frontend)): upload the CV, paste the offer, analyse (review the extracted profile and read the result) and a closing "Conclusiones" step.
+- A four-step frontend written in plain HTML, CSS and JavaScript, connected to the backend (see [Frontend](#frontend)): upload the CV, paste the offer, analyse (review the extracted profile and read the result) and a closing "Conclusiones" step with the report download.
 - A welcome page with a short explanation, then the login page (`static/login.html`), and a "Cerrar sesión" button. Any `401` from the API sends the user back to the login page.
 - A defined API contract between the frontend and the backend, described below.
 
@@ -41,7 +42,8 @@ Step 3b POST /match/{thread_id}/resume  -> resumes with the confirmed profile
                       verify_evidence  <- code: the quote must appear in the profile (back to evaluate if not)
                       compute_score    <- code: OK = 1, Partial = 0.5, KO = 0 -> 0-100
                       -> returns {score, requirements}
-Step 4  front-end only: a closing text chosen by the score (no API call)
+Step 4  front-end: a closing text chosen by the score, read from static/scoring.json
+        POST /match/{thread_id}/report  -> PDF of the finished analysis   (no LLM)
 ```
 
 Only the CV profile is reviewed by the user; the requirements extracted from the offer are accepted as the model returned them.
@@ -62,6 +64,19 @@ The file service (`app/services/cv_extraction.py`) does not import FastAPI. It r
 
 Uploads larger than 5 MB are rejected with `413`; the server reads at most 5 MB + 1 byte, so an oversized file is never fully loaded in memory.
 
+### PDF report
+
+`POST /match/{thread_id}/report` receives `{"date": "YYYY-MM-DD"}` (the user's local date, used only in the file name; the report itself shows no date) and returns `informe-compatibilidad-YYYY-MM-DD.pdf`.
+
+- **The data comes from the finished thread**, not from the client: the offer that was analysed, the profile confirmed by the user, the requirements and the score. `get_finished_analysis` (`builder.py`) only reads it. An unknown thread gives `404` (also after a server restart) and an unfinished one `409`.
+- **Built with PyMuPDF**, the library that already reads the CVs, in `app/services/report_pdf.py`. Nothing is written to disk or kept in memory on the server.
+- **Every text is treated as untrusted.** It is HTML-escaped; control, format and surrogate characters are removed; long words get invisible break points (otherwise the overflow is silently lost); and emojis lose their modifiers, which the fonts cannot draw. Emojis come out in black and white.
+- **Limits.** The profile is cut at 60,000 characters with a notice in the report, and the layout stops at 100 pages.
+- **Content, in order**: the compatibility (score, bars and requirement cards), the conclusions, and "Tu información" (the offer and the profile).
+- **Look**: a light version of the web app: white page with the network of nodes, the light blue strip, translucent cards, pills and two-sided requirement cards. MuPDF only lays out the text; every shape is drawn by the code, underneath it. The colors are copied into `report_pdf.py`, so a change in `style.css` has to be repeated there.
+- **Page breaks.** Each block is laid out on its own and boxes are never split. A MuPDF text that starts where not even its first line fits draws nothing more, so running text only starts when there is room. `tests/test_report.py` covers both.
+- **One report at a time**: a lock, because MuPDF does not support several threads.
+
 ### The analysis graph
 
 The graph lives in `app/graph/`:
@@ -70,7 +85,7 @@ The graph lives in `app/graph/`:
 |---|---|
 | `state.py` | `MatchState`, the shared state. `log` uses a reducer so parallel nodes can both write to it. |
 | `nodes.py` | The nodes (`extract_profile`, `extract_offer`, `review_human`, `evaluate`, `verify_evidence`, `compute_score`), the draft schemas sent to the model, the cleaning functions, the retry routing and the LLM call. |
-| `builder.py` | Compiles the graph once, with an in-memory checkpointer, starts a run for each analysis (`build_graph`) and resumes a paused one (`resume_graph`). |
+| `builder.py` | Compiles the graph once, with an in-memory checkpointer, starts a run for each analysis (`build_graph`), resumes a paused one (`resume_graph`) and reads a finished one (`get_finished_analysis`). |
 | `errors.py` | Domain exceptions and their user-facing messages (in Spanish). |
 
 How the extraction nodes work:
@@ -119,13 +134,15 @@ Plain HTML, CSS and JavaScript in `static/`, with no build step and no dependenc
 1. **Tu CV**: upload and consent.
 2. **Oferta**: paste the text, or use an example.
 3. **Análisis**: start the analysis, review and edit the extracted profile, confirm, and read the result. While the score is being computed, the edit, remove and add buttons of every section are disabled.
-4. **Conclusiones**: front-end only (no API call). A text chosen by the score range, with a count of met, partial and missing requirements and a list of next steps.
+4. **Conclusiones**: a text chosen by the score range, with a count of met, partial and missing requirements, a list of next steps and the "Descargar informe (PDF)" button.
 
 **Profile review.** Each section is a list of entries with "Editar" and "Quitar". Skills are usually many, so they are shown as chips (name plus a small edit and remove button); the other sections stay as cards.
 
 **Result.** The score with a bar, then a summary with three bars (Cumple, Parcial, No cumple) whose width is proportional to the largest count (a bar with a count of 0 keeps the minimum width that fits its text). Below, each requirement is a card with two sides: the offer (quoted, neutral) and the CV (colored by status, with the quote from the profile or "Nada en tu perfil lo respalda."). The offer text is the requirement as the model extracted it, possibly translated or reworded, not a literal copy.
 
-**Conclusions.** `CONCLUSIONS` in `app.js` has one entry per range (0-25, 26-50, 51-75, 76-100) with a title, three short paragraphs and four next steps. The tone is always positive and the text is generic, not tied to any sector. To change a range or a text, edit that constant.
+**Conclusions.** `static/scoring.json` has one entry per range (0-25, 26-50, 51-75, 76-100) with a title, three short paragraphs and four next steps. The tone is always positive and the text is generic, not tied to any sector. It is the single source for the screen and for the PDF report: the front end requests it and the backend reads it from disk. To change a range or a text, edit that file.
+
+**Report download.** The first click generates the PDF; while it does, the button, "Volver al detalle", "Analizar otra oferta" and "Borrar mis datos" are disabled. The file is kept only in the page's memory, so going back to the result and returning downloads the same one without a new request. It is discarded with the result: another offer, "Borrar mis datos", an expired review, logout or reload.
 
 **Look.** A light blue strip with the logo and "Análisis de candidaturas laborales con inteligencia artificial" is common to every screen. The page is dark, with an animated network of nodes drawn on a canvas (`bg.js`), and cards in dark translucent glass with light text. The animation runs slower, not frozen, when the system asks to reduce motion, and there is no pause control. `favicon.svg` is the logo. The welcome page and the access form need `bg.js`, `favicon.svg` and `style.css` before login, so they are in the public paths of `app/auth.py`.
 
@@ -136,7 +153,7 @@ Plain HTML, CSS and JavaScript in `static/`, with no build step and no dependenc
 - **Steps 1 and 2 do not use AI.** Uploading only validates and extracts text; all LLM work happens in step 3, inside one graph, so quota is only spent when the user starts the analysis.
 - **The user reviews the extracted profile.** Extraction errors would silently contaminate the match, so the graph pauses (`interrupt()`) and lets the user edit the profile before evaluating. The offer is not reviewed.
 - **Untrusted input is treated as untrusted.** Job offers and CV text can carry prompt injection. The text is sent between `<text>` tags, the system prompt tells the model to treat it as data and to ignore instructions inside it, and the frontend renders every backend value with `textContent`, never `innerHTML`.
-- **Privacy by design.** A CV is personal data: the original file is never stored, the raw CV and offer texts live only in memory and are removed by `DELETE /profile`, error messages never include the CV text, and the frontend exposes a "Delete my data" action. The prompt also tells the model to leave out contact data (name, email, phone, address). Note that the CV text is sent to Google Gemini for step 3, and the interface says so. Known limitation: the checkpointer keeps the CV and offer texts of every paused analysis in memory until the server restarts, and `DELETE /profile` does not remove those paused runs yet.
+- **Privacy by design.** A CV is personal data: the original file is never stored, the raw CV and offer texts live only in memory and are removed by `DELETE /profile`, error messages never include the CV text, and the frontend exposes a "Delete my data" action. The prompt also tells the model to leave out contact data (name, email, phone, address). Note that the CV text is sent to Google Gemini for step 3, and the interface says so. The PDF report is built on request and not stored. Known limitation: the checkpointer keeps the CV and offer texts of every analysis, paused or finished, in memory until the server restarts, and `DELETE /profile` does not remove those runs yet, so a report can still be requested with a finished `thread_id`.
 - **Limits are enforced in code, not trusted to the LLM.** Oversized fields are truncated instead of rejected, because a 201-character title does not justify an error.
 - **Quota and overload errors are not the user's fault.** When the shared Gemini quota is exhausted or the model is overloaded, the API answers `503`, not `429`, with a generic message; the provider's details are never sent to the client.
 - **Services do not import FastAPI.** They raise domain exceptions; the routers translate them into HTTP responses.
@@ -144,6 +161,8 @@ Plain HTML, CSS and JavaScript in `static/`, with no build step and no dependenc
 ## Access control
 
 The application is meant for a small group, so it uses one shared access key instead of user accounts.
+
+**Why there is a key:** every analysis calls the LLM, and the Gemini quota is shared and limited. Without the key, anyone who found the public URL could exhaust it and leave the application unusable. The key decides who can use it; it does not limit how much someone who has it can use (a daily usage quota is not implemented yet).
 
 How it works:
 
@@ -169,7 +188,7 @@ Limitations:
 
 ## Technology
 
-Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF and python-docx to read CVs, LangChain with `langchain-google-genai` (Gemini) and LangGraph for the multi-agent graph, pytest and HTTPX for tests, GitHub Actions for continuous integration, and vanilla HTML, CSS, and JavaScript for the frontend. A vector store is planned for a later phase. The pinned dependency versions are listed in [requirements.txt](requirements.txt).
+Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF and python-docx to read CVs (PyMuPDF also writes the PDF report), LangChain with `langchain-google-genai` (Gemini) and LangGraph for the multi-agent graph, pytest and HTTPX for tests, GitHub Actions for continuous integration, and vanilla HTML, CSS, and JavaScript for the frontend. A vector store is planned for a later phase. The pinned dependency versions are listed in [requirements.txt](requirements.txt).
 
 ## Repository structure
 
@@ -194,17 +213,19 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │   │   ├── auth.py            # POST /auth/login and POST /auth/logout
 │   │   ├── cv.py              # POST /cv
 │   │   ├── offer.py           # POST /offer
-│   │   ├── match.py           # POST /match and POST /match/{thread_id}/resume
+│   │   ├── match.py           # POST /match, .../{thread_id}/resume and .../report
 │   │   └── profile.py         # DELETE /profile
 │   └── services/
 │       ├── cv_extraction.py   # file detection and text extraction (no LLM)
 │       ├── document_store.py  # in-memory store of the raw CV and offer texts
+│       ├── report_pdf.py      # PDF report of a finished analysis (no LLM)
 │       └── profile_store.py   # in-memory store of the profile
 ├── static/
 │   ├── index.html             # the four steps
 │   ├── login.html             # welcome page, then the access key screen
 │   ├── login.js
-│   ├── app.js                 # steps, API calls, result, conclusions
+│   ├── app.js                 # steps, API calls, result, conclusions, report download
+│   ├── scoring.json       # closing texts by score range (screen and report)
 │   ├── bg.js                  # animated network background (canvas)
 │   ├── favicon.svg
 │   └── style.css
@@ -216,9 +237,10 @@ Python, FastAPI, Uvicorn, Pydantic, `python-multipart` for file uploads, PyMuPDF
 │   ├── test_offer.py          # /offer
 │   ├── test_nodes.py          # extraction and evaluation nodes, verification, score, LLM error handling
 │   ├── test_graph.py          # graph wiring, pause at review_human, resume, retry loop
-│   ├── test_match.py          # POST /match, POST /match/{thread_id}/resume and their HTTP error codes
+│   ├── test_match.py          # POST /match, resume, report and their HTTP error codes
 │   ├── test_errors.py         # domain exceptions
 │   ├── test_prompts.py        # sanity checks of the system prompts
+│   ├── test_report.py         # PDF report: content, hostile text, limits, page breaks
 │   └── test_schemas.py        # schema validation
 ├── .gitignore
 ├── LICENSE
@@ -297,6 +319,7 @@ The tests are deterministic, need no network or API key, and consume no quota:
 - Evaluation tests (`test_nodes.py`, `test_graph.py`) cover the mapping of the model output (missing, repeated or unknown statuses count as `KO`), the verification of quotes (case, whitespace and quote marks), the retry loop and its end when the attempts are over, and the score (weights, rounding half up, determinism).
 - Prompt tests catch stray curly braces (which LangChain would read as template variables) and leftover tags that contradict the human message.
 - Step 1 and step 2 tests check that the LLM is never called.
+- Report tests read the text back from the PDF (content, hostile text, size limits, page breaks) and, in `test_match.py`, cover `200`, `401`, `404`, `409`, `422` and `500` with the real graph and fake model nodes.
 
 ### Continuous integration
 
@@ -315,6 +338,7 @@ This is the contract defined by the schemas in `app/schemas.py`. Every endpoint 
 | Start the analysis | `POST /match` | none (uses the stored CV and offer) | `{"thread_id": "...", "profile": {...}}`; the graph is paused waiting for the review |
 | Delete the user's data | `DELETE /profile` | none | `204 No Content` |
 | Resume the analysis | `POST /match/{thread_id}/resume` | `{"profile": {...}}` | `{"score": 72, "requirements": [...]}` |
+| Download the report | `POST /match/{thread_id}/report` | `{"date": "2026-03-07"}` | the PDF (`application/pdf`, as an attachment) |
 
 A profile has the sections `experience`, `education`, `courses`, `skills`, `languages`, and `achievements`, each a list of up to 50 entries. An entry is `{"title": "...", "detail": "..."}`: `title` is required (1 to 200 characters), `detail` is optional (up to 2000), and surrounding whitespace is stripped.
 
@@ -340,6 +364,10 @@ Error responses (the `detail` message is in Spanish, since the user sees it):
 | `POST /match/{thread_id}/resume` | `422` | The profile is invalid |
 | `POST /match/{thread_id}/resume` | `502` | The model failed or returned an invalid result |
 | `POST /match/{thread_id}/resume` | `503` | The shared model quota is exhausted, or the model is overloaded |
+| `POST /match/{thread_id}/report` | `404` | The analysis does not exist (for example, the server restarted) |
+| `POST /match/{thread_id}/report` | `409` | The analysis has no result yet |
+| `POST /match/{thread_id}/report` | `422` | The date is missing or invalid |
+| `POST /match/{thread_id}/report` | `500` | The PDF could not be built (fixed message, no CV content) |
 
 Texts and profiles are kept in memory under a single anonymous user, so they are lost on restart.
 
@@ -371,13 +399,14 @@ Done:
 - `evaluate` (one LLM call), `verify_evidence` (quotes must appear in the profile, with a bounded retry loop) and `compute_score` (in code).
 - Access control: shared key in an environment variable, login page, signed session cookie, logout, `SESSION_SECRET` separated from the key, limit of failed attempts, and a startup check that refuses to run without the key.
 - Extraction prompts structured in five sections, with prompt-injection guardrails and Spanish output.
-- Frontend with four steps (the fourth, "Conclusiones", is front-end only), character counters, loading indicators, the profile review screen (skills as chips) and the result with each requirement next to its evidence. See [Frontend](#frontend).
+- Frontend with four steps (the fourth, "Conclusiones", with the report download), character counters, loading indicators, the profile review screen (skills as chips) and the result with each requirement next to its evidence. See [Frontend](#frontend).
 - A welcome page, a common light blue strip on every screen, dark glass cards, an animated network background and a favicon.
 - pytest suite and a GitHub Actions workflow that runs it on every push and pull request.
+- PDF report of the analysis, downloaded from the last step.
 
 Next:
 
-1. Delete the paused runs of the checkpointer when the user deletes their data, and clean up abandoned ones.
+1. Delete the runs of the checkpointer when the user deletes their data, and clean up abandoned ones.
 2. Add persistence (an optional, consented "save my profile"), per-user data isolation, per-user access, and a daily usage quota.
 
 ## Author

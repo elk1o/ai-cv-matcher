@@ -1,4 +1,4 @@
-# NEW (review): tests for POST /offer (step 2: validate and store the text, NO LLM call)
+# tests for POST /offer (step 2: validate and store the text, NO LLM call)
 import pytest
 from fastapi.testclient import TestClient
 

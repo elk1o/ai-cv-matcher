@@ -1,10 +1,10 @@
 """Tests of the graph wiring (app/graph/builder.py and state.py). The extraction nodes are
 replaced by fakes: here we check how they are connected, not what they do."""
-import uuid  # NEW (review)
+import uuid
 
 import pytest
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command  # NEW (review)
+from langgraph.types import Command
 
 from app.graph import builder
 from app.graph.errors import ExtractionError, ModelQuotaError, ThreadNotFoundError
@@ -41,7 +41,7 @@ def fake_evaluate_node(calls):
     return node
 
 
-# NEW (review): the graph is compiled once at import time, so patching builder.extract_profile
+# The graph is compiled once at import time, so patching builder.extract_profile
 # is not enough any more. This fixture patches the nodes and THEN compiles a fresh graph
 # (with its own checkpointer) just for the test.
 @pytest.fixture
@@ -69,14 +69,12 @@ def test_build_graph_returns_the_extracted_profile(use_fake_nodes):
     assert result.profile.skills[0].title == "Python"
 
 
-# NEW (review)
 def test_build_graph_returns_a_real_thread_id(use_fake_nodes):
     use_fake_nodes()
     thread_id = builder.build_graph("cv", "oferta").thread_id
     assert str(uuid.UUID(thread_id)) == thread_id  # raises if it is not a valid uuid
 
 
-# NEW (review)
 def test_each_analysis_gets_its_own_thread_id(use_fake_nodes):
     use_fake_nodes()
     assert builder.build_graph("cv", "oferta").thread_id != builder.build_graph("cv", "oferta").thread_id
@@ -94,7 +92,7 @@ def test_build_graph_propagates_node_errors_unchanged(use_fake_nodes, error):
 
 
 # ---------------------------------------------------------------------------
-# NEW (review): human review (interrupt / resume)
+# human review (interrupt / resume)
 # ---------------------------------------------------------------------------
 def config_of(thread_id):
     return {"configurable": {"thread_id": thread_id}}
