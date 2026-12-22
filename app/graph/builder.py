@@ -12,7 +12,10 @@ from app.graph.nodes import (
     route_after_verify,
 )
 from langgraph.types import Command
-from app.graph.errors import ThreadNotFoundError, THREAD_NOT_FOUND_MESSAGE
+from app.graph.errors import (
+    ThreadNotFoundError, THREAD_NOT_FOUND_MESSAGE, ANALYSIS_NOT_FOUND_MESSAGE,
+    AnalysisNotFinishedError, ANALYSIS_NOT_FINISHED_MESSAGE,
+)
 from app.schemas import MatchInitialResponse, OfferResponse, Profile
 
 # Our own types stored in the state. The checkpointer only deserializes types it is told about
@@ -86,3 +89,16 @@ def resume_graph(thread_id: str, profile: Profile) -> OfferResponse:
     state = _graph.invoke(Command(resume=profile.model_dump()), config)
 
     return state["result"]
+
+def get_finished_analysis(thread_id: str) -> MatchState:
+    """State of a finished analysis (offer text, confirmed profile and result). It only reads.
+
+    Raises ThreadNotFoundError if the thread does not exist and AnalysisNotFinishedError if it
+    has not reached the result.
+    """
+    snapshot = _graph.get_state({"configurable": {"thread_id": thread_id}})
+    if not snapshot.values:
+        raise ThreadNotFoundError(ANALYSIS_NOT_FOUND_MESSAGE)
+    if snapshot.next or "result" not in snapshot.values:
+        raise AnalysisNotFinishedError(ANALYSIS_NOT_FINISHED_MESSAGE)
+    return snapshot.values
